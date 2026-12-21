@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">JARVIS</string>
+    <string name="nav_assistant">Asistent</string>
+    <string name="nav_notes">Note</string>
+    <string name="nav_contacts">Contacte</string>
+    <string name="nav_settings">Setări</string>
+    <string name="brand_title">J.A.R.V.I.S.</string>
+    <string name="status_online">CONECTAT</string>
+    <string name="status_offline">OFFLINE</string>
+    <string name="status_checking">SE VERIFICĂ</string>
+    <string name="status_error">EROARE AI</string>
+    <string name="core_state_idle">PREGĂTIT</string>
+    <string name="core_state_listening">ASCULTARE</string>
+    <string name="core_state_thinking">PROCESARE</string>
+    <string name="core_state_speaking">VORBIRE</string>
+    <string name="core_state_wake">WAKE-WORD ACTIV</string>
+    <string name="core_state_error">EROARE</string>
+    <string name="mic_content_desc">Apasă pentru a vorbi cu JARVIS</string>
+    <string name="stop_speaking_desc">Oprește vocea JARVIS</string>
+    <string name="send_message_desc">Trimite mesajul</string>
+    <string name="input_placeholder">Întreabă sau dă o comandă în română…</string>
+    <string name="wake_channel_name">Ascultare Wake-Word JARVIS</string>
+    <string name="wake_channel_desc">Notificare activă cât timp asistentul ascultă cuvântul de activare Vasea.</string>
+    <string name="reminder_channel_name">Mementouri JARVIS</string>
+    <string name="reminder_channel_desc">Alarme și notificări locale create de asistentul JARVIS.</string>
+</resources>

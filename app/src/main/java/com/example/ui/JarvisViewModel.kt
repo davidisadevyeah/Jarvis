@@ -1,0 +1,713 @@
+package com.example.ui
+
+import android.app.Application
+import android.net.Uri
+import android.os.Build
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.AiConnectionStatus
+import com.example.ai.AiStreamEvent
+import com.example.ai.JarvisAiRepository
+import com.example.data.ChatMessageEntity
+import com.example.data.JarvisDatabase
+import com.example.data.JarvisSettings
+import com.example.data.LocalRepository
+import com.example.data.NoteEntity
+import com.example.data.ReminderEntity
+import com.example.data.ReminderReceiver
+import com.example.data.SettingsRepository
+import com.example.system.CommandParser
+import com.example.system.ContactActionPurpose
+import com.example.system.ContactsHelper
+import com.example.system.DeviceContactEntry
+import com.example.system.ParsedCommand
+import com.example.system.PendingAction
+import com.example.system.PhoneActions
+import com.example.system.RomanianTextUtils
+import com.example.ui.theme.JarvisAccentTheme
+import com.example.voice.RomanianSpeechManager
+import com.example.voice.RomanianTtsManager
+import com.example.voice.SherpaModelStatus
+import com.example.voice.WakeWordBridge
+import com.example.voice.WakeWordService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private const val TAG = "JarvisViewModel"
+
+enum class CoreVisualState {
+    IDLE,
+    LISTENING,
+    THINKING,
+    SPEAKING,
+    WAKE_ACTIVE,
+    ERROR
+}
+
+sealed interface AiTurnState {
+    data object Idle : AiTurnState
+    data object Thinking : AiTurnState
+    data class Streaming(val text: String) : AiTurnState
+    data class Error(val message: String) : AiTurnState
+}
+
+class JarvisViewModel(application: Application) : AndroidViewModel(application) {
+    private val appContext = application.applicationContext
+    private val db = JarvisDatabase.getInstance(appContext)
+    private val localRepo = LocalRepository(db.jarvisDao())
+    private val settingsRepo = SettingsRepository(appContext)
+    private val aiRepo = JarvisAiRepository(appContext)
+
+    val settings: StateFlow<JarvisSettings> = settingsRepo.settingsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = JarvisSettings()
+    )
+
+    val messages: StateFlow<List<ChatMessageEntity>> = localRepo.messages.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val messageCount: StateFlow<Int> = localRepo.messageCount.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = 0
+    )
+
+    val notes: StateFlow<List<NoteEntity>> = localRepo.notes.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val reminders: StateFlow<List<ReminderEntity>> = localRepo.reminders.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    private val _aiTurnState = MutableStateFlow<AiTurnState>(AiTurnState.Idle)
+    val aiTurnState: StateFlow<AiTurnState> = _aiTurnState.asStateFlow()
+
+    private val _connectionStatus = MutableStateFlow(AiConnectionStatus.CHECKING)
+    val connectionStatus: StateFlow<AiConnectionStatus> = _connectionStatus.asStateFlow()
+
+    private val _connectionDetail = MutableStateFlow("Se pregătește conexiunea cu Gemini prin Firebase AI Logic…")
+    val connectionDetail: StateFlow<String> = _connectionDetail.asStateFlow()
+
+    private val _pendingAction = MutableStateFlow<PendingAction?>(null)
+    val pendingAction: StateFlow<PendingAction?> = _pendingAction.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _contacts = MutableStateFlow<List<DeviceContactEntry>>(emptyList())
+    val contacts: StateFlow<List<DeviceContactEntry>> = _contacts.asStateFlow()
+
+    private val _contactsLoading = MutableStateFlow(false)
+    val contactsLoading: StateFlow<Boolean> = _contactsLoading.asStateFlow()
+
+    private val _sherpaStatus = MutableStateFlow(WakeWordBridge.inspectSherpaModels(appContext))
+    val sherpaStatus: StateFlow<SherpaModelStatus> = _sherpaStatus.asStateFlow()
+
+    private val _inputText = MutableStateFlow("")
+    val inputText: StateFlow<String> = _inputText.asStateFlow()
+
+    private var lastTurnWasVoice = false
+    private var activeAiJob: Job? = null
+
+    val wakeServiceRunning: StateFlow<Boolean> = WakeWordBridge.isServiceRunning
+    val wakeLastHeard: StateFlow<String> = WakeWordBridge.lastHeardPreview
+
+    private val ttsManager = RomanianTtsManager(appContext) {
+        if (lastTurnWasVoice && settings.value.continuousVoice) {
+            viewModelScope.launch(Dispatchers.Main) {
+                speechManager.startListening()
+            }
+        }
+    }
+
+    private val speechManager = RomanianSpeechManager(
+        context = appContext,
+        onFinalResult = { spokenText ->
+            submitUserMessage(spokenText, isVoice = true)
+        },
+        onErrorMessage = { errorMsg ->
+            _statusBanner.value = errorMsg
+        }
+    )
+
+    val isListening: StateFlow<Boolean> = speechManager.isListening
+    val partialSpeechText: StateFlow<String> = speechManager.partialText
+    val rmsLevel: StateFlow<Float> = speechManager.rmsLevel
+    val isSpeaking: StateFlow<Boolean> = ttsManager.isSpeaking
+    val romanianVoiceAvailable: StateFlow<Boolean?> = ttsManager.romanianVoiceAvailable
+
+    init {
+        viewModelScope.launch {
+            settings.collect { s ->
+                ttsManager.updateVoiceParams(s.ttsSpeechRate, s.ttsPitch)
+            }
+        }
+        viewModelScope.launch {
+            WakeWordBridge.wakeEvents.collect { phrase ->
+                _statusBanner.value = "Cuvânt de activare „$phrase” detectat!"
+                ttsManager.stop()
+                speechManager.startListening()
+            }
+        }
+        refreshNetworkStatus()
+        refreshContactsIfPermitted()
+    }
+
+    fun onInputTextChange(text: String) {
+        _inputText.value = text
+    }
+
+    fun clearStatusBanner() {
+        _statusBanner.value = null
+    }
+
+    fun refreshNetworkStatus() {
+        _connectionStatus.value = if (aiRepo.isNetworkAvailable()) {
+            AiConnectionStatus.CONNECTED
+        } else {
+            AiConnectionStatus.OFFLINE
+        }
+        _connectionDetail.value = if (aiRepo.isNetworkAvailable()) {
+            "Internet activ. Apasă „Testează conexiunea” pentru verificare completă Gemini + App Check."
+        } else {
+            "Fără internet. Poți folosi notițele, mementourile, contactele și calculele offline."
+        }
+    }
+
+    fun testAiConnection() {
+        viewModelScope.launch {
+            _connectionStatus.value = AiConnectionStatus.CHECKING
+            _connectionDetail.value = "Se verifică conexiunea securizată cu Google Gemini…"
+            val (status, detail) = aiRepo.testConnection()
+            _connectionStatus.value = status
+            _connectionDetail.value = detail
+            _statusBanner.value = detail
+        }
+    }
+
+    fun startVoiceInput() {
+        ttsManager.stop()
+        // Dacă serviciul wake-word rulează, îl oprim temporar ca microfonul să nu fie ocupat
+        if (WakeWordBridge.isServiceRunning.value) {
+            WakeWordService.stop(appContext)
+        }
+        speechManager.startListening()
+    }
+
+    fun stopVoiceInput() {
+        speechManager.stopListening()
+        resumeWakeServiceIfEnabled()
+    }
+
+    fun stopSpeaking() {
+        lastTurnWasVoice = false
+        ttsManager.stop()
+    }
+
+    fun speakTestVoice() {
+        ttsManager.speak("Salut! Sunt JARVIS, asistentul tău personal. Vorbesc limba română clar și natural.")
+    }
+
+    fun triggerWakeWordFromIntent() {
+        _statusBanner.value = "Activat prin cuvântul „${settings.value.wakeWordPhrase}”!"
+        startVoiceInput()
+    }
+
+    private fun resumeWakeServiceIfEnabled() {
+        val s = settings.value
+        if (s.wakeWordEnabled && s.backgroundListening) {
+            WakeWordService.start(appContext, s.wakeWordPhrase)
+        }
+    }
+
+    fun submitUserMessage(rawText: String, isVoice: Boolean = false) {
+        val text = rawText.trim()
+        if (text.isBlank()) return
+        _inputText.value = ""
+        lastTurnWasVoice = isVoice
+        _statusBanner.value = null
+        activeAiJob?.cancel()
+
+        activeAiJob = viewModelScope.launch {
+            localRepo.addMessage(role = "user", text = text, isVoice = isVoice)
+
+            // 1. Verificăm întâi ora și data locală
+            val norm = RomanianTextUtils.normalizeForSearch(text)
+            if (norm == "cat e ceasul" || norm == "ce ora este" || norm == "ce zi e azi" || norm == "ora si data") {
+                val now = Date()
+                val timeStr = SimpleDateFormat("HH:mm", Locale.forLanguageTag("ro-RO")).format(now)
+                val dateStr = SimpleDateFormat("EEEE, d MMMM yyyy", Locale.forLanguageTag("ro-RO")).format(now)
+                val reply = "Este ora $timeStr, $dateStr."
+                finishAssistantReply(reply, isVoice)
+                return@launch
+            }
+
+            // 2. Verificăm calcul matematic sigur local (funcționează și offline!)
+            val mathResult = RomanianTextUtils.tryEvaluateMath(text)
+            if (mathResult != null) {
+                val reply = "Rezultatul calculului este $mathResult."
+                finishAssistantReply(reply, isVoice)
+                return@launch
+            }
+
+            // 3. Verificăm comenzi directe clare pe telefon
+            val localCmd = CommandParser.parseLocalCommand(text)
+            if (localCmd != null) {
+                val actionMsg = preparePendingActionFromCommand(localCmd)
+                finishAssistantReply(actionMsg, isVoice)
+                return@launch
+            }
+
+            // 4. Trimitem conversația către Google Gemini prin Firebase AI Logic
+            _aiTurnState.value = AiTurnState.Thinking
+            try {
+                val history = localRepo.getRecentMessages(limit = 20)
+                    .dropLast(1) // excludem mesajul tocmai inserat
+                aiRepo.sendMessageStream(
+                    userMessage = text,
+                    historyEntities = history,
+                    userName = settings.value.userName
+                ).collect { event ->
+                    when (event) {
+                        is AiStreamEvent.Partial -> {
+                            _aiTurnState.value = AiTurnState.Streaming(event.fullTextSoFar)
+                        }
+                        is AiStreamEvent.Completed -> {
+                            _connectionStatus.value = AiConnectionStatus.CONNECTED
+                            val cmd = event.suggestedCommandJson?.let { CommandParser.parseFromJson(it) }
+                            val extraNote = if (cmd != null) {
+                                "\n" + preparePendingActionFromCommand(cmd)
+                            } else ""
+                            finishAssistantReply(event.cleanText + extraNote, isVoice)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Eroare răspuns Gemini", e)
+                val friendlyError = JarvisAiRepository.mapErrorToRomanian(e)
+                _connectionStatus.value = if (!aiRepo.isNetworkAvailable()) {
+                    AiConnectionStatus.OFFLINE
+                } else {
+                    AiConnectionStatus.ERROR
+                }
+                _aiTurnState.value = AiTurnState.Error(friendlyError)
+                localRepo.addMessage(role = "system", text = friendlyError, isVoice = false)
+            }
+        }
+    }
+
+    private suspend fun finishAssistantReply(reply: String, isVoice: Boolean) {
+        localRepo.addMessage(role = "model", text = reply, isVoice = false)
+        _aiTurnState.value = AiTurnState.Idle
+        if (settings.value.ttsEnabled && (isVoice || settings.value.continuousVoice)) {
+            ttsManager.speak(reply)
+        }
+    }
+
+    private suspend fun preparePendingActionFromCommand(cmd: ParsedCommand): String {
+        return when (cmd.type) {
+            "CALL_CONTACT" -> {
+                if (!ContactsHelper.hasContactsPermission(appContext)) {
+                    _pendingAction.value = PendingAction.RequestContactsPermission(
+                        pendingQuery = cmd.target,
+                        purpose = ContactActionPurpose.CALL
+                    )
+                    "Am nevoie de permisiunea de citire a contactelor pentru a-l găsi pe „${cmd.target}”."
+                } else {
+                    resolveContactForAction(cmd.target, ContactActionPurpose.CALL, "")
+                }
+            }
+            "SEND_SMS" -> {
+                if (!ContactsHelper.hasContactsPermission(appContext)) {
+                    _pendingAction.value = PendingAction.RequestContactsPermission(
+                        pendingQuery = cmd.target,
+                        purpose = ContactActionPurpose.SMS,
+                        smsBody = cmd.body
+                    )
+                    "Am nevoie de permisiunea de citire a contactelor pentru a găsi destinatarul „${cmd.target}”."
+                } else {
+                    resolveContactForAction(cmd.target, ContactActionPurpose.SMS, cmd.body)
+                }
+            }
+            "SEARCH_CONTACT" -> {
+                if (!ContactsHelper.hasContactsPermission(appContext)) {
+                    _pendingAction.value = PendingAction.RequestContactsPermission(
+                        pendingQuery = cmd.target,
+                        purpose = ContactActionPurpose.SEARCH_ONLY
+                    )
+                    "Pentru a căuta „${cmd.target}” în agendă, te rog acordă acces doar-citire la contacte."
+                } else {
+                    resolveContactForAction(cmd.target, ContactActionPurpose.SEARCH_ONLY, "")
+                }
+            }
+            "OPEN_APP" -> {
+                val app = withContext(Dispatchers.IO) {
+                    PhoneActions.findInstalledApp(appContext, cmd.target)
+                }
+                if (app != null) {
+                    _pendingAction.value = PendingAction.OpenApp(app)
+                    "Am găsit aplicația ${app.label}. Te rog confirmă mai jos pentru a o deschide."
+                } else {
+                    "Nu am găsit aplicația „${cmd.target}” instalată pe telefon."
+                }
+            }
+            "OPEN_SETTINGS" -> {
+                val (action, label) = PhoneActions.resolveSettingAction(cmd.target)
+                _pendingAction.value = PendingAction.OpenSetting(action, label)
+                "Am pregătit deschiderea secțiunii $label. Confirmă mai jos."
+            }
+            "OPEN_WEBSITE" -> {
+                val url = if (cmd.target.startsWith("http")) cmd.target else "https://${cmd.target}"
+                _pendingAction.value = PendingAction.OpenWebsite(url)
+                "Am pregătit adresa $url. Confirmă mai jos pentru a o deschide în browser."
+            }
+            "CREATE_NOTE" -> {
+                _pendingAction.value = PendingAction.CreateNote(
+                    noteTitle = cmd.target.ifBlank { "Notiță rapidă" },
+                    noteContent = cmd.body.ifBlank { cmd.target }
+                )
+                "Am pregătit notița pentru salvare locală. Confirmă mai jos."
+            }
+            "CREATE_REMINDER" -> {
+                val mins = if (cmd.timeMinutes > 0) cmd.timeMinutes else 15
+                val triggerAt = System.currentTimeMillis() + mins * 60_000L
+                val friendly = SimpleDateFormat("HH:mm, d MMM", Locale.forLanguageTag("ro-RO"))
+                    .format(Date(triggerAt))
+                _pendingAction.value = PendingAction.CreateReminder(
+                    reminderTitle = cmd.target.ifBlank { "Memento JARVIS" },
+                    triggerAtMillis = triggerAt,
+                    friendlyTime = "la $friendly (peste $mins min)"
+                )
+                "Am pregătit mementoul pentru $friendly. Confirmă mai jos."
+            }
+            else -> "Nu am recunoscut încă această comandă de sistem."
+        }
+    }
+
+    private suspend fun resolveContactForAction(
+        query: String,
+        purpose: ContactActionPurpose,
+        smsBody: String
+    ): String {
+        val matches = withContext(Dispatchers.IO) {
+            ContactsHelper.searchContacts(appContext, query)
+        }
+        return when {
+            matches.isEmpty() ->
+                "Nu am găsit niciun contact pentru „$query”. Nu am efectuat nicio acțiune."
+            matches.size == 1 -> {
+                val single = matches.first()
+                when (purpose) {
+                    ContactActionPurpose.CALL -> {
+                        _pendingAction.value = PendingAction.DialContact(single.displayName, single.phoneNumber)
+                        "Am găsit contactul ${single.displayName}. Confirmă mai jos pentru a deschide apelatorul."
+                    }
+                    ContactActionPurpose.SMS -> {
+                        _pendingAction.value = PendingAction.ComposeSms(single.displayName, single.phoneNumber, smsBody)
+                        "Am pregătit mesajul către ${single.displayName}. Confirmă mai jos pentru a deschide aplicația SMS."
+                    }
+                    ContactActionPurpose.SEARCH_ONLY -> {
+                        _pendingAction.value = PendingAction.SelectContact(query, purpose, smsBody, matches)
+                        "Am găsit un contact: ${single.displayName} (${single.phoneNumber})."
+                    }
+                }
+            }
+            else -> {
+                _pendingAction.value = PendingAction.SelectContact(query, purpose, smsBody, matches)
+                "Am găsit ${matches.size} contacte distincte pentru „$query”. Te rog selectează exact pe cine dorești:"
+            }
+        }
+    }
+
+    fun onSelectContactFromDisambiguation(entry: DeviceContactEntry, purpose: ContactActionPurpose, smsBody: String) {
+        _pendingAction.value = when (purpose) {
+            ContactActionPurpose.SMS -> PendingAction.ComposeSms(entry.displayName, entry.phoneNumber, smsBody)
+            ContactActionPurpose.CALL, ContactActionPurpose.SEARCH_ONLY ->
+                PendingAction.DialContact(entry.displayName, entry.phoneNumber)
+        }
+    }
+
+    fun onContactsPermissionGrantedForPending() {
+        val pending = _pendingAction.value as? PendingAction.RequestContactsPermission ?: run {
+            refreshContactsIfPermitted()
+            return
+        }
+        _pendingAction.value = null
+        refreshContactsIfPermitted()
+        viewModelScope.launch {
+            val reply = resolveContactForAction(pending.pendingQuery, pending.purpose, pending.smsBody)
+            localRepo.addMessage("model", reply)
+        }
+    }
+
+    fun confirmPendingAction(action: PendingAction) {
+        _pendingAction.value = null
+        viewModelScope.launch {
+            val resultMsg = when (action) {
+                is PendingAction.DialContact -> {
+                    PhoneActions.openDialer(appContext, action.phoneNumber).fold(
+                        onSuccess = { "Am deschis apelatorul pentru ${action.contactName}." },
+                        onFailure = { "Nu am putut deschide apelatorul: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.ComposeSms -> {
+                    PhoneActions.openSmsComposer(appContext, action.phoneNumber, action.messageBody).fold(
+                        onSuccess = { "Am deschis aplicația SMS către ${action.contactName}. Poți trimite mesajul după verificare." },
+                        onFailure = { "Nu am putut deschide aplicația SMS: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.OpenApp -> {
+                    PhoneActions.launchApp(appContext, action.app).fold(
+                        onSuccess = { "Am deschis aplicația ${action.app.label}." },
+                        onFailure = { "Nu am putut lansa ${action.app.label}: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.OpenSetting -> {
+                    PhoneActions.openSystemSetting(appContext, action.action).fold(
+                        onSuccess = { "Am deschis ${action.settingLabel}." },
+                        onFailure = { "Nu am putut deschide ${action.settingLabel}." }
+                    )
+                }
+                is PendingAction.OpenWebsite -> {
+                    PhoneActions.openWebsite(appContext, action.url).fold(
+                        onSuccess = { "Am deschis ${action.url} în browser." },
+                        onFailure = { "Nu am putut deschide site-ul: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.CreateNote -> {
+                    localRepo.addNote(action.noteTitle, action.noteContent)
+                    "Notița „${action.noteTitle}” a fost salvată local."
+                }
+                is PendingAction.CreateReminder -> {
+                    val id = localRepo.addReminder(action.reminderTitle, action.triggerAtMillis)
+                    val scheduled = ReminderReceiver.schedule(
+                        appContext,
+                        id,
+                        action.reminderTitle,
+                        action.triggerAtMillis
+                    )
+                    if (scheduled) "Mementoul „${action.reminderTitle}” a fost programat (${action.friendlyTime})."
+                    else "Mementoul a fost salvat în listă, însă notificarea nu a putut fi programată."
+                }
+                else -> "Acțiune procesată."
+            }
+            localRepo.addMessage("system", resultMsg)
+        }
+    }
+
+    fun dismissPendingAction() {
+        _pendingAction.value = null
+        viewModelScope.launch {
+            localRepo.addMessage("system", "Acțiunea a fost anulată la cererea ta.")
+        }
+    }
+
+    // Contacte (doar citire, fără îmbinare duplicate)
+    fun refreshContactsIfPermitted() {
+        if (!ContactsHelper.hasContactsPermission(appContext)) {
+            _contacts.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            _contactsLoading.value = true
+            val loaded = withContext(Dispatchers.IO) {
+                ContactsHelper.loadAllContacts(appContext)
+            }
+            _contacts.value = loaded
+            _contactsLoading.value = false
+        }
+    }
+
+    fun queueDialConfirmation(entry: DeviceContactEntry) {
+        _pendingAction.value = PendingAction.DialContact(entry.displayName, entry.phoneNumber)
+    }
+
+    fun queueSmsConfirmation(entry: DeviceContactEntry, body: String = "") {
+        _pendingAction.value = PendingAction.ComposeSms(entry.displayName, entry.phoneNumber, body)
+    }
+
+    // Note & Mementouri
+    fun addNote(title: String, content: String) {
+        if (title.isBlank() && content.isBlank()) return
+        viewModelScope.launch {
+            localRepo.addNote(title, content)
+            _statusBanner.value = "Notiță salvată local."
+        }
+    }
+
+    fun updateNote(note: NoteEntity) {
+        viewModelScope.launch {
+            localRepo.updateNote(note)
+        }
+    }
+
+    fun togglePinNote(note: NoteEntity) {
+        viewModelScope.launch {
+            localRepo.togglePinNote(note)
+        }
+    }
+
+    fun deleteNote(note: NoteEntity) {
+        viewModelScope.launch {
+            localRepo.deleteNote(note)
+        }
+    }
+
+    fun addReminder(title: String, triggerAtMillis: Long) {
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            val id = localRepo.addReminder(title, triggerAtMillis)
+            val scheduled = ReminderReceiver.schedule(appContext, id, title, triggerAtMillis)
+            _statusBanner.value = if (scheduled) {
+                "Memento salvat și programat."
+            } else {
+                "Memento salvat în listă (verifică permisiunea de notificări)."
+            }
+        }
+    }
+
+    fun toggleReminderDone(reminder: ReminderEntity) {
+        viewModelScope.launch {
+            localRepo.toggleReminderDone(reminder)
+            if (!reminder.isDone) {
+                ReminderReceiver.cancel(appContext, reminder.id)
+            } else if (reminder.triggerAtMillis > System.currentTimeMillis()) {
+                ReminderReceiver.schedule(appContext, reminder.id, reminder.title, reminder.triggerAtMillis)
+            }
+        }
+    }
+
+    fun deleteReminder(reminder: ReminderEntity) {
+        viewModelScope.launch {
+            ReminderReceiver.cancel(appContext, reminder.id)
+            localRepo.deleteReminder(reminder)
+        }
+    }
+
+    // Setări & Wake-Word
+    fun setAccentTheme(theme: JarvisAccentTheme) = viewModelScope.launch {
+        settingsRepo.setAccentTheme(theme)
+    }
+
+    fun setReduceAnimations(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setReduceAnimations(enabled)
+    }
+
+    fun setTtsEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setTtsEnabled(enabled)
+        if (!enabled) ttsManager.stop()
+    }
+
+    fun setTtsSpeechRate(rate: Float) = viewModelScope.launch {
+        settingsRepo.setTtsSpeechRate(rate)
+    }
+
+    fun setTtsPitch(pitch: Float) = viewModelScope.launch {
+        settingsRepo.setTtsPitch(pitch)
+    }
+
+    fun setContinuousVoice(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setContinuousVoice(enabled)
+    }
+
+    fun setUserName(name: String) = viewModelScope.launch {
+        settingsRepo.setUserName(name)
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setWakeWordEnabled(enabled)
+        if (!enabled) {
+            settingsRepo.setBackgroundListening(false)
+            WakeWordService.stop(appContext)
+        } else {
+            WakeWordBridge.saveKeywordsFile(appContext, settings.value.wakeWordPhrase)
+            refreshSherpaStatus()
+        }
+    }
+
+    fun setWakeWordPhrase(phrase: String) = viewModelScope.launch {
+        settingsRepo.setWakeWordPhrase(phrase)
+        WakeWordBridge.saveKeywordsFile(appContext, phrase)
+        refreshSherpaStatus()
+        if (WakeWordBridge.isServiceRunning.value) {
+            WakeWordService.start(appContext, phrase.trim().ifBlank { "Vasea" })
+        }
+    }
+
+    fun setBackgroundListening(enabled: Boolean, hasMicPermission: Boolean) = viewModelScope.launch {
+        if (enabled && !hasMicPermission) {
+            _statusBanner.value = "Acordă mai întâi permisiunea de microfon pentru ascultarea wake-word."
+            return@launch
+        }
+        settingsRepo.setBackgroundListening(enabled)
+        if (enabled) {
+            settingsRepo.setWakeWordEnabled(true)
+            WakeWordService.start(appContext, settings.value.wakeWordPhrase)
+            _statusBanner.value = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                "Ascultare pornită pentru „${settings.value.wakeWordPhrase}”. O notificare vizibilă va rămâne activă."
+            } else {
+                "Ascultare în fundal pornită pentru „${settings.value.wakeWordPhrase}”."
+            }
+        } else {
+            WakeWordService.stop(appContext)
+            _statusBanner.value = "Ascultarea în fundal a fost oprită."
+        }
+    }
+
+    fun importSherpaFile(uri: Uri, fileName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = WakeWordBridge.importModelFile(appContext, uri, fileName)
+            result.fold(
+                onSuccess = { saved ->
+                    _sherpaStatus.value = WakeWordBridge.inspectSherpaModels(appContext)
+                    _statusBanner.value = "Fișier importat local: $saved"
+                },
+                onFailure = { err ->
+                    _statusBanner.value = err.localizedMessage ?: "Nu s-a putut importa fișierul."
+                }
+            )
+        }
+    }
+
+    fun refreshSherpaStatus() {
+        _sherpaStatus.value = WakeWordBridge.inspectSherpaModels(appContext)
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            localRepo.clearConversationHistory()
+            _aiTurnState.value = AiTurnState.Idle
+            _statusBanner.value = "Istoricul conversațiilor a fost șters."
+        }
+    }
+
+    override fun onCleared() {
+        activeAiJob?.cancel()
+        speechManager.stopListening()
+        ttsManager.shutdown()
+        super.onCleared()
+    }
+}
