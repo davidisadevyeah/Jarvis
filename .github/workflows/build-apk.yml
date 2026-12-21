@@ -19,12 +19,12 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Configurează Android SDK 36
-        uses: android-actions/setup-android@v3
-
-      - name: Instalează platforma Android 36
+      - name: Configurează Android SDK 36 (preinstalat)
         run: |
-          yes | sdkmanager "platforms;android-36" "build-tools;36.0.0" || true
+          SDK_MANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
+          yes | "$SDK_MANAGER" "platforms;android-36" "build-tools;36.0.0" > /dev/null 2>&1 || true
+          echo "Android SDK pregătit la: ${ANDROID_HOME}"
 
       - name: Configurează debug.keystore
         run: |
