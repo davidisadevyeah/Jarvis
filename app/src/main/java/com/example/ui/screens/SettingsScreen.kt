@@ -26,7 +26,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -56,8 +58,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -76,6 +80,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val colors = JarvisTokens.colors
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -86,6 +91,9 @@ fun SettingsScreen(
     val wakeRunning by viewModel.wakeServiceRunning.collectAsStateWithLifecycle()
     val wakeLastHeard by viewModel.wakeLastHeard.collectAsStateWithLifecycle()
     val sherpaStatus by viewModel.sherpaStatus.collectAsStateWithLifecycle()
+    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+    val debugToken = remember { viewModel.debugAppCheckToken }
+    var copiedToken by remember { mutableStateOf(false) }
 
     var showClearDialog by remember { mutableStateOf(false) }
     var wakePhraseDraft by remember(settings.wakeWordPhrase) { mutableStateOf(settings.wakeWordPhrase) }
@@ -187,6 +195,93 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Testează conexiunea AI", color = MaterialTheme.colorScheme.onPrimary)
+                }
+
+                if (!debugToken.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.glassSurfaceSubtle,
+                        border = BorderStroke(1.dp, colors.statusWarning.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "Token debug App Check (pentru APK instalat pe telefon)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.statusWarning
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Dacă primești eroare HTTP 403 pe telefonul real, copiază codul de mai jos și adaugă-l în Firebase Console → App Check → Apps → com.aistudio.jarvis.vkqrmt → Manage debug tokens (proiect: gen-lang-client-0884952960).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = debugToken,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(debugToken))
+                                    copiedToken = true
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("copy_app_check_token_button"),
+                                border = BorderStroke(1.dp, colors.accent)
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (copiedToken) "Token copiat!" else "Copiază token App Check",
+                                    color = colors.accent
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1b. Aplicații detectate pe telefon (control local offline)
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Apps, contentDescription = null, tint = colors.accent)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Aplicații detectate (${installedApps.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary
+                        )
+                    }
+                    TextButton(onClick = { viewModel.refreshInstalledApps() }) {
+                        Text("Actualizează", color = colors.accent)
+                    }
+                }
+                Text(
+                    text = "JARVIS poate deschide oricare din aceste aplicații (spune „Deschide [nume]” sau „Pornește [nume]” — merge și fără internet!).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+                if (installedApps.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = installedApps.take(12).joinToString(" • ") { it.label } +
+                            if (installedApps.size > 12) " …" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accent
+                    )
                 }
             }
         }

@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.AiConnectionStatus
 import com.example.ai.AiStreamEvent
 import com.example.ai.JarvisAiRepository
+import com.example.ai.getDebugAppCheckToken
 import com.example.data.ChatMessageEntity
 import com.example.data.JarvisDatabase
 import com.example.data.JarvisSettings
@@ -24,7 +25,9 @@ import com.example.system.DeviceContactEntry
 import com.example.system.ParsedCommand
 import com.example.system.PendingAction
 import com.example.system.PhoneActions
+import com.example.system.ResolvedApp
 import com.example.system.RomanianTextUtils
+import com.example.system.VolumeAction
 import com.example.ui.theme.JarvisAccentTheme
 import com.example.voice.RomanianSpeechManager
 import com.example.voice.RomanianTtsManager
@@ -127,6 +130,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val _inputText = MutableStateFlow("")
     val inputText: StateFlow<String> = _inputText.asStateFlow()
 
+    private val _installedApps = MutableStateFlow<List<ResolvedApp>>(emptyList())
+    val installedApps: StateFlow<List<ResolvedApp>> = _installedApps.asStateFlow()
+
+    val debugAppCheckToken: String?
+        get() = getDebugAppCheckToken(appContext)
+
     private var lastTurnWasVoice = false
     private var activeAiJob: Job? = null
 
@@ -172,6 +181,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
         refreshNetworkStatus()
         refreshContactsIfPermitted()
+        refreshInstalledApps()
+    }
+
+    fun refreshInstalledApps() {
+        viewModelScope.launch {
+            _installedApps.value = withContext(Dispatchers.IO) {
+                PhoneActions.listInstalledApps(appContext)
+            }
+        }
+    }
+
+    fun queueOpenAppConfirmation(app: ResolvedApp) {
+        _pendingAction.value = PendingAction.OpenApp(app)
     }
 
     fun onInputTextChange(text: String) {
@@ -384,6 +406,26 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 _pendingAction.value = PendingAction.OpenWebsite(url)
                 "Am pregătit adresa $url. Confirmă mai jos pentru a o deschide în browser."
             }
+            "GOOGLE_SEARCH" -> {
+                val url = "https://www.google.com/search?q=${android.net.Uri.encode(cmd.target)}"
+                _pendingAction.value = PendingAction.OpenWebsite(url)
+                "Am pregătit căutarea pe Google pentru „${cmd.target}”. Confirmă mai jos."
+            }
+            "FLASHLIGHT" -> {
+                val turnOn = cmd.target.equals("ON", ignoreCase = true)
+                _pendingAction.value = PendingAction.ToggleFlashlight(turnOn)
+                if (turnOn) "Confirmă mai jos pentru a aprinde lanterna."
+                else "Confirmă mai jos pentru a stinge lanterna."
+            }
+            "VOLUME" -> {
+                val action = when (cmd.target.uppercase()) {
+                    "DOWN" -> VolumeAction.DOWN
+                    "MUTE" -> VolumeAction.MUTE
+                    else -> VolumeAction.UP
+                }
+                _pendingAction.value = PendingAction.AdjustVolume(action)
+                "Confirmă mai jos pentru: ${action.labelRo.lowercase()}."
+            }
             "CREATE_NOTE" -> {
                 _pendingAction.value = PendingAction.CreateNote(
                     noteTitle = cmd.target.ifBlank { "Notiță rapidă" },
@@ -495,6 +537,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     PhoneActions.openWebsite(appContext, action.url).fold(
                         onSuccess = { "Am deschis ${action.url} în browser." },
                         onFailure = { "Nu am putut deschide site-ul: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.ToggleFlashlight -> {
+                    PhoneActions.setFlashlight(appContext, action.turnOn).fold(
+                        onSuccess = {
+                            if (action.turnOn) "Lanterna a fost aprinsă." else "Lanterna a fost stinsă."
+                        },
+                        onFailure = { "Nu am putut controla lanterna: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.AdjustVolume -> {
+                    PhoneActions.adjustVolume(appContext, action.volumeAction).fold(
+                        onSuccess = { it },
+                        onFailure = { "Nu am putut modifica volumul: ${it.localizedMessage}" }
                     )
                 }
                 is PendingAction.CreateNote -> {

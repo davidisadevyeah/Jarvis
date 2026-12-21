@@ -3,6 +3,9 @@ package com.example.system
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -13,12 +16,14 @@ data class ResolvedApp(
     val launchIntent: Intent
 )
 
+enum class VolumeAction(val labelRo: String) {
+    UP("Mărește volumul"),
+    DOWN("Scade volumul"),
+    MUTE("Pune pe silențios / mut")
+}
+
 object PhoneActions {
 
-    /**
-     * Deschide aplicația Telefon (ACTION_DIAL) fără a iniția apelul automat.
-     * Utilizatorul confirmă manual în dialer.
-     */
     fun openDialer(context: Context, phoneNumber: String): Result<Unit> = runCatching {
         val clean = phoneNumber.trim()
         require(clean.isNotBlank()) { "Numărul de telefon este gol." }
@@ -29,10 +34,6 @@ object PhoneActions {
         context.startActivity(intent)
     }
 
-    /**
-     * Deschide aplicația de mesaje (ACTION_SENDTO smsto:) cu destinatarul și textul pregătite.
-     * Nu trimite niciodată SMS în tăcere.
-     */
     fun openSmsComposer(context: Context, phoneNumber: String, messageBody: String): Result<Unit> =
         runCatching {
             val clean = phoneNumber.trim()
@@ -46,26 +47,50 @@ object PhoneActions {
             context.startActivity(intent)
         }
 
-    /**
-     * Găsește o aplicație instalată pe baza interogării din <queries> (fără QUERY_ALL_PACKAGES).
-     */
-    fun findInstalledApp(context: Context, query: String): ResolvedApp? {
+    fun listInstalledApps(context: Context): List<ResolvedApp> {
         val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val resolvedList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(mainIntent, 0)
+        }
+        return resolvedList.mapNotNull { info ->
+            val pkg = info.activityInfo.packageName
+            if (pkg == context.packageName) return@mapNotNull null
+            val launch = pm.getLaunchIntentForPackage(pkg) ?: return@mapNotNull null
+            ResolvedApp(
+                label = info.loadLabel(pm).toString(),
+                packageName = pkg,
+                launchIntent = launch
+            )
+        }.distinctBy { it.packageName }
+            .sortedBy { RomanianTextUtils.normalizeForSearch(it.label) }
+    }
+
+    fun findInstalledApp(context: Context, query: String): ResolvedApp? {
         val normalizedQuery = RomanianTextUtils.normalizeForSearch(query)
         val aliases = mapOf(
             "camera" to listOf("camera", "foto", "poze"),
-            "harti" to listOf("maps", "harti", "navigatie"),
+            "harti" to listOf("maps", "harti", "navigatie", "waze"),
             "mesaje" to listOf("messages", "mesaje", "sms"),
-            "telefon" to listOf("phone", "telefon", "apel"),
+            "telefon" to listOf("phone", "telefon", "apel", "dialer"),
             "ceas" to listOf("clock", "ceas", "alarma"),
             "calculator" to listOf("calculator"),
-            "browser" to listOf("chrome", "browser", "firefox", "edge"),
+            "browser" to listOf("chrome", "browser", "firefox", "edge", "brave"),
             "magazin" to listOf("play store", "magazin play", "play"),
             "muzica" to listOf("spotify", "music", "muzica", "yt music"),
             "galerie" to listOf("gallery", "galerie", "photos", "foto"),
             "calendar" to listOf("calendar"),
             "youtube" to listOf("youtube"),
             "whatsapp" to listOf("whatsapp"),
+            "telegram" to listOf("telegram"),
+            "tiktok" to listOf("tiktok"),
+            "instagram" to listOf("instagram"),
+            "facebook" to listOf("facebook"),
             "gmail" to listOf("gmail", "mail", "email"),
             "setari" to listOf("settings", "setari")
         )
@@ -77,23 +102,10 @@ object PhoneActions {
             }
         }
 
-        val mainIntent = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
-
-        val resolvedList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.queryIntentActivities(mainIntent, 0)
-        }
-
-        val scored = resolvedList.mapNotNull { info ->
-            val pkg = info.activityInfo.packageName
-            if (pkg == context.packageName) return@mapNotNull null
-            val label = info.loadLabel(pm).toString()
-            val normLabel = RomanianTextUtils.normalizeForSearch(label)
-            val normPkg = pkg.lowercase()
+        val apps = listInstalledApps(context)
+        val scored = apps.mapNotNull { app ->
+            val normLabel = RomanianTextUtils.normalizeForSearch(app.label)
+            val normPkg = app.packageName.lowercase()
             val score = when {
                 normLabel == normalizedQuery -> 100
                 normLabel.startsWith(normalizedQuery) && normalizedQuery.length >= 2 -> 85
@@ -102,10 +114,7 @@ object PhoneActions {
                 candidateTerms.any { it.length >= 4 && normPkg.contains(it) } -> 45
                 else -> 0
             }
-            if (score > 0) {
-                val launch = pm.getLaunchIntentForPackage(pkg)
-                if (launch != null) score to ResolvedApp(label, pkg, launch) else null
-            } else null
+            if (score > 0) score to app else null
         }
 
         return scored.maxByOrNull { it.first }?.second
@@ -114,6 +123,51 @@ object PhoneActions {
     fun launchApp(context: Context, app: ResolvedApp): Result<Unit> = runCatching {
         app.launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(app.launchIntent)
+    }
+
+    /**
+     * Aprinde sau stinge lanterna folosind CameraManager (fără permisiune CAMERA pe Android 6+).
+     */
+    fun setFlashlight(context: Context, turnOn: Boolean): Result<Unit> = runCatching {
+        val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val cameraId = cm.cameraIdList.firstOrNull { id ->
+            val chars = cm.getCameraCharacteristics(id)
+            chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        } ?: throw IllegalStateException("Telefonul nu are lanternă disponibilă.")
+        cm.setTorchMode(cameraId, turnOn)
+    }
+
+    /**
+     * Ajustează volumul media al telefonului fără permisiuni suplimentare.
+     */
+    fun adjustVolume(context: Context, action: VolumeAction): Result<String> = runCatching {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        when (action) {
+            VolumeAction.UP -> {
+                am.adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.ADJUST_RAISE,
+                    AudioManager.FLAG_SHOW_UI
+                )
+                "Am mărit volumul media."
+            }
+            VolumeAction.DOWN -> {
+                am.adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.ADJUST_LOWER,
+                    AudioManager.FLAG_SHOW_UI
+                )
+                "Am scăzut volumul media."
+            }
+            VolumeAction.MUTE -> {
+                am.adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.ADJUST_MUTE,
+                    AudioManager.FLAG_SHOW_UI
+                )
+                "Am pus volumul media pe mut."
+            }
+        }
     }
 
     fun resolveSettingAction(target: String): Pair<String, String> {
@@ -171,6 +225,11 @@ object PhoneActions {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+
+    fun searchGoogle(context: Context, query: String): Result<Unit> = runCatching {
+        val url = "https://www.google.com/search?q=${Uri.encode(query.trim())}"
+        openWebsite(context, url).getOrThrow()
     }
 
     fun openAppPermissionSettings(context: Context) {

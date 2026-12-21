@@ -23,20 +23,26 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
 
         if (BuildConfig.DEBUG) {
+            val persistenceKey = FirebaseApp.getInstance().persistenceKey
+            val prefs = context.getSharedPreferences(
+                "$DEBUG_STORE_PREFIX$persistenceKey",
+                Context.MODE_PRIVATE
+            )
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
             if (!debugToken.isNullOrEmpty()) {
-                val persistenceKey = FirebaseApp.getInstance().persistenceKey
-                val prefs = context.getSharedPreferences(
-                    "$DEBUG_STORE_PREFIX$persistenceKey",
-                    Context.MODE_PRIVATE
-                )
                 // Folosim commit() sincron pentru ca secretul să fie disponibil înainte de inițializarea providerului.
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
-                Log.d(TAG, "App Check debug secret configured successfully.")
+                Log.d(TAG, "App Check debug secret configured successfully from Intent.")
+            } else if (prefs.getString(DEBUG_SECRET_KEY, null).isNullOrBlank()) {
+                val localUuid = java.util.UUID.randomUUID().toString()
+                prefs.edit()
+                    .putString(DEBUG_SECRET_KEY, localUuid)
+                    .commit()
+                Log.w(TAG, "No debug token in Intent extra; generated persistent local debug secret.")
             } else {
-                Log.w(TAG, "No debug token found in Intent extra.")
+                Log.d(TAG, "Using existing local App Check debug secret.")
             }
 
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
@@ -65,5 +71,22 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
     } catch (e: Exception) {
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
+    }
+}
+
+fun getDebugAppCheckToken(context: Context): String? {
+    if (!BuildConfig.DEBUG) return null
+    return try {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+        val persistenceKey = FirebaseApp.getInstance().persistenceKey
+        val prefs = context.getSharedPreferences(
+            "$DEBUG_STORE_PREFIX$persistenceKey",
+            Context.MODE_PRIVATE
+        )
+        prefs.getString(DEBUG_SECRET_KEY, null)
+    } catch (_: Exception) {
+        null
     }
 }

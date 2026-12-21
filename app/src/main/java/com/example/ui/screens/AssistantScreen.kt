@@ -355,32 +355,37 @@ fun AssistantScreen(
                 }
                 AiTurnState.Idle -> Unit
             }
-
-            pendingAction?.let { action ->
-                item(key = "pending_${action.id}") {
-                    PendingActionCard(
-                        action = action,
-                        onConfirm = { viewModel.confirmPendingAction(it) },
-                        onDismiss = { viewModel.dismissPendingAction() },
-                        onSelectContact = { entry, purpose, body ->
-                            viewModel.onSelectContactFromDisambiguation(entry, purpose, body)
-                        },
-                        onRequestContactsPermission = {
-                            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
-                        }
-                    )
-                }
-            }
         }
 
-        // Sugestii rapide
+        // Cardul de confirmare stă mereu fix deasupra zonei de comandă (nu dispare la scroll!)
+        pendingAction?.let { action ->
+            PendingActionCard(
+                action = action,
+                onConfirm = { viewModel.confirmPendingAction(it) },
+                onDismiss = { viewModel.dismissPendingAction() },
+                onSelectContact = { entry, purpose, body ->
+                    viewModel.onSelectContactFromDisambiguation(entry, purpose, body)
+                },
+                onRequestContactsPermission = {
+                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                },
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .padding(vertical = 6.dp)
+            )
+        }
+
+        // Sugestii rapide (inclusiv comenzi directe offline de control telefon!)
         val quickPrompts = listOf(
+            "Aprinde lanterna",
+            "Stinge lanterna",
+            "Deschide Camera",
+            "Deschide YouTube",
+            "Volum mai tare",
+            "Deschide Wi-Fi",
             "Ora și data",
             "Calculează 15% din 380",
-            "Traduce în engleză: Bună dimineața, cum te simți?",
-            "Scrie un mesaj scurt de mulțumire",
-            "Deschide setările Wi-Fi",
-            "Explică cum funcționează economisirea bateriei"
+            "Traduce în engleză: Bună dimineața"
         )
         Row(
             modifier = Modifier

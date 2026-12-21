@@ -18,11 +18,13 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.StickyNote2
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -58,6 +60,8 @@ fun PendingActionCard(
         is PendingAction.OpenApp -> Icons.Rounded.Apps
         is PendingAction.OpenSetting -> Icons.Rounded.Settings
         is PendingAction.OpenWebsite -> Icons.Rounded.Language
+        is PendingAction.ToggleFlashlight -> Icons.Rounded.FlashlightOn
+        is PendingAction.AdjustVolume -> Icons.Rounded.VolumeUp
         is PendingAction.CreateNote -> Icons.Rounded.StickyNote2
         is PendingAction.CreateReminder -> Icons.Rounded.NotificationsActive
         is PendingAction.RequestContactsPermission -> Icons.Rounded.Contacts
