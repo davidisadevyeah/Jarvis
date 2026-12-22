@@ -13,6 +13,7 @@ import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -56,16 +57,34 @@ sealed interface AiStreamEvent {
 
 class JarvisAiRepository(private val context: Context) {
 
-    private fun buildSystemInstruction(): Content = content {
+    private fun buildSystemInstruction(
+        holidayGreeting: String,
+        liveInternetEnabled: Boolean,
+        detailedAnswersEnabled: Boolean
+    ): Content = content {
+        val internetLine = if (liveInternetEnabled) {
+            "Ai acces LIVE la internet prin Google Search pentru informații actuale (știri, vreme, prețuri, scoruri sportive, date recente, fapte noi). Caută activ când întrebarea cere informații actuale sau verificabile."
+        } else {
+            "Căutarea live pe internet este oprită din Setări; bazează-te pe cunoștințele generale și anunță dacă ai nevoie de date live."
+        }
+        val detailLine = if (detailedAnswersEnabled) {
+            "Oferă răspunsuri directe, complete, utile și fără limitare artificială de lungime atunci când utilizatorul cere explicații sau detalii; rămâi clar și bine structurat."
+        } else {
+            "Păstrează răspunsurile concise, clare și plăcute la citire cu voce tare."
+        }
+        val holidayLine = if (holidayGreeting.isNotBlank()) {
+            "Context sezonier activ: $holidayGreeting — poți saluta călduros în tonul sărbătorii atunci când este natural."
+        } else ""
         text(
             """
             Ești JARVIS, un asistent personal inteligent, prietenos, calm și natural, inspirat din asistentul futurist din Iron Man.
             Reguli obligatorii:
             1. Răspunde EXCLUSIV în limba română naturală, cu diacritice corecte (ă, â, î, ș, ț).
-            2. Păstrează răspunsurile concise, clare și plăcute la citire cu voce tare (evită formatări markdown exagerate precum ** sau liste greoaie când utilizatorul pune o întrebare simplă).
-            3. Nu pretinde NICIODATĂ că ai efectuat deja un apel, un SMS, o deschidere de aplicație, o modificare de setări sau un memento! Aplicația Android execută acțiunile doar după confirmarea explicită a utilizatorului. Spune „Am pregătit comanda, te rog confirmă mai jos.”
-            4. Nu modifica contactele și nu îmbina contactele duplicate.
-            5. Dacă utilizatorul cere explicit o acțiune pe telefon, adaugă la SFÂRȘITUL răspunsului (pe un rând nou) exact un bloc JSON de forma:
+            2. $detailLine
+            3. $internetLine
+            4. Nu pretinde NICIODATĂ că ai efectuat deja un apel, un SMS, o deschidere de aplicație, o modificare de setări sau un memento! Aplicația Android execută acțiunile doar după confirmarea explicită (și amprenta biometrică, dacă este activă). Spune „Am pregătit comanda, te rog confirmă mai jos.”
+            5. Nu modifica contactele și nu îmbina contactele duplicate.
+            6. Dacă utilizatorul cere explicit o acțiune pe telefon, adaugă la SFÂRȘITUL răspunsului (pe un rând nou) exact un bloc JSON de forma:
                <<<CMD>>>{"type":"...","target":"...","body":"...","timeMinutes":0}<<<END>>>
                Valori permise pentru "type":
                - "CALL_CONTACT" (target = numele sau numărul contactului)
@@ -73,6 +92,7 @@ class JarvisAiRepository(private val context: Context) {
                - "OPEN_APP" (target = numele aplicației, ex: YouTube, WhatsApp, Camera, Hărți, Spotify)
                - "OPEN_SETTINGS" (target = wifi | bluetooth | sound | display | battery | apps | location | network | date | accessibility | notifications | main)
                - "OPEN_WEBSITE" (target = URL complet https://...)
+               - "GOOGLE_SEARCH" (target = cuvintele de căutat pe Google în browser)
                - "SEARCH_CONTACT" (target = numele căutat)
                - "CREATE_NOTE" (target = titlu scurt, body = conținutul notiței)
                - "CREATE_REMINDER" (target = textul mementoului, timeMinutes = minute de acum înainte, ex: 15, 60, 1440)
@@ -81,12 +101,19 @@ class JarvisAiRepository(private val context: Context) {
                - "CLICK_TEXT" (target = textul vizibil al butonului de apăsat pe ecran)
                - "TYPE_TEXT" (target = textul de introdus în câmpul activ non-parolă)
                - "READ_SCREEN" (target = "")
-            6. Pentru întrebări generale, calcule, traduceri, compunerea de mesaje (fără cerere de trimitere imediată) sau explicații despre setările telefonului, răspunde direct fără bloc <<<CMD>>>.
+            7. Pentru întrebări generale, știri, vreme, calcule, traduceri, compunerea de mesaje (fără cerere de trimitere imediată) sau explicații despre setările telefonului, răspunde direct fără bloc <<<CMD>>>.
+            $holidayLine
             """.trimIndent()
         )
     }
 
-    private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+    private fun createModel(
+        modelName: String,
+        level: ThinkingLevel,
+        useGoogleSearch: Boolean,
+        holidayGreeting: String,
+        detailedAnswersEnabled: Boolean
+    ): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
@@ -94,15 +121,32 @@ class JarvisAiRepository(private val context: Context) {
                     thinkingLevel = level
                 }
             },
-            systemInstruction = buildSystemInstruction()
+            tools = if (useGoogleSearch) listOf(Tool.googleSearch()) else emptyList(),
+            systemInstruction = buildSystemInstruction(
+                holidayGreeting = holidayGreeting,
+                liveInternetEnabled = useGoogleSearch,
+                detailedAnswersEnabled = detailedAnswersEnabled
+            )
         )
 
     private val primaryModel by lazy {
-        createModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
+        createModel(
+            modelName = "gemini-4-hydrogen",
+            level = ThinkingLevel.LOW,
+            useGoogleSearch = false,
+            holidayGreeting = "",
+            detailedAnswersEnabled = true
+        )
     }
 
     private val fallbackModel by lazy {
-        createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
+        createModel(
+            modelName = "gemini-3.5-flash-lite",
+            level = ThinkingLevel.MINIMAL,
+            useGoogleSearch = false,
+            holidayGreeting = "",
+            detailedAnswersEnabled = true
+        )
     }
 
     fun isNetworkAvailable(): Boolean {
@@ -129,10 +173,12 @@ class JarvisAiRepository(private val context: Context) {
     }
 
     private suspend fun <T> runWithFallback(
+        primary: GenerativeModel = primaryModel,
+        fallback: GenerativeModel = fallbackModel,
         block: suspend (GenerativeModel) -> T
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Modelul principal a expirat după ${PRIMARY_TIMEOUT_MS}ms; trec la fallback", e)
@@ -142,7 +188,7 @@ class JarvisAiRepository(private val context: Context) {
             if (!isTransientAiFailure(e)) throw e
             Log.w(TAG, "Eroare temporară la modelul principal; trec la fallback", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
     suspend fun testConnection(): Pair<AiConnectionStatus, String> {
@@ -171,7 +217,10 @@ class JarvisAiRepository(private val context: Context) {
     fun sendMessageStream(
         userMessage: String,
         historyEntities: List<ChatMessageEntity>,
-        userName: String
+        userName: String,
+        liveInternetEnabled: Boolean = true,
+        detailedAnswersEnabled: Boolean = true,
+        holidayGreeting: String = ""
     ): Flow<AiStreamEvent> = flow {
         if (!isNetworkAvailable()) {
             throw IllegalStateException("Nu există conexiune la internet. Verifică Wi-Fi sau datele mobile.")
@@ -190,7 +239,24 @@ class JarvisAiRepository(private val context: Context) {
             userMessage
         }
 
-        val fullOutput = runWithFallback { model ->
+        val dynamicPrimary = createModel(
+            modelName = "gemini-4-hydrogen",
+            level = ThinkingLevel.LOW,
+            useGoogleSearch = liveInternetEnabled,
+            holidayGreeting = holidayGreeting,
+            detailedAnswersEnabled = detailedAnswersEnabled
+        )
+        val dynamicFallback = createModel(
+            modelName = "gemini-3.5-flash-lite",
+            level = ThinkingLevel.MINIMAL,
+            useGoogleSearch = liveInternetEnabled,
+            holidayGreeting = holidayGreeting,
+            detailedAnswersEnabled = detailedAnswersEnabled
+        )
+
+        val collectedSources = LinkedHashMap<String, String>()
+
+        val fullOutput = runWithFallback(primary = dynamicPrimary, fallback = dynamicFallback) { model ->
             val chat = model.startChat(history = chatHistory)
             val buffer = StringBuilder()
             chat.sendMessageStream(promptToSend).collect { chunk ->
@@ -202,6 +268,15 @@ class JarvisAiRepository(private val context: Context) {
                         emit(AiStreamEvent.Partial(visible))
                     }
                 }
+                val meta = chunk.candidates.firstOrNull()?.groundingMetadata
+                meta?.groundingChunks?.forEach { gc ->
+                    val web = gc.web
+                    val uri = web?.uri
+                    val title = web?.title
+                    if (!uri.isNullOrBlank()) {
+                        collectedSources.putIfAbsent(uri, title?.takeIf { it.isNotBlank() } ?: uri)
+                    }
+                }
             }
             buffer.toString()
         }
@@ -210,10 +285,19 @@ class JarvisAiRepository(private val context: Context) {
             throw IllegalStateException("Modelul AI nu a returnat niciun răspuns.")
         }
 
-        val (cleanText, cmdJson) = extractCommand(fullOutput)
+        val (cleanTextRaw, cmdJson) = extractCommand(fullOutput)
+        val baseText = cleanTextRaw.ifBlank { "Am pregătit comanda solicitată." }
+        val finalText = if (collectedSources.isNotEmpty() && cmdJson == null) {
+            val linksBlock = collectedSources.entries.take(4).joinToString("\n") { (url, title) ->
+                "• $title: $url"
+            }
+            "$baseText\n\nSurse web:\n$linksBlock"
+        } else {
+            baseText
+        }
         emit(
             AiStreamEvent.Completed(
-                cleanText = cleanText.ifBlank { "Am pregătit comanda solicitată." },
+                cleanText = finalText,
                 suggestedCommandJson = cmdJson
             )
         )

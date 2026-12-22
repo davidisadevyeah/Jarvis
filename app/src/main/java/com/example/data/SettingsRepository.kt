@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.ui.theme.HolidayMode
 import com.example.ui.theme.JarvisAccentTheme
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -26,7 +27,13 @@ data class JarvisSettings(
     val wakeWordEnabled: Boolean = false,
     val wakeWordPhrase: String = "Vasea",
     val backgroundListening: Boolean = false,
-    val userName: String = ""
+    val userName: String = "",
+    val biometricLockEnabled: Boolean = true,
+    val biometricLockPrivateTabs: Boolean = false,
+    val liveInternetEnabled: Boolean = true,
+    val detailedAnswersEnabled: Boolean = true,
+    val holidayMode: HolidayMode = HolidayMode.AUTO,
+    val dismissedHolidayKey: String = ""
 )
 
 class SettingsRepository(private val context: Context) {
@@ -41,6 +48,12 @@ class SettingsRepository(private val context: Context) {
         val WAKE_WORD_PHRASE = stringPreferencesKey("wake_word_phrase")
         val BACKGROUND_LISTENING = booleanPreferencesKey("background_listening")
         val USER_NAME = stringPreferencesKey("user_name")
+        val BIOMETRIC_LOCK_ENABLED = booleanPreferencesKey("biometric_lock_enabled")
+        val BIOMETRIC_LOCK_PRIVATE_TABS = booleanPreferencesKey("biometric_lock_private_tabs")
+        val LIVE_INTERNET_ENABLED = booleanPreferencesKey("live_internet_enabled")
+        val DETAILED_ANSWERS_ENABLED = booleanPreferencesKey("detailed_answers_enabled")
+        val HOLIDAY_MODE = stringPreferencesKey("holiday_mode")
+        val DISMISSED_HOLIDAY_KEY = stringPreferencesKey("dismissed_holiday_key")
     }
 
     val settingsFlow: Flow<JarvisSettings> = context.settingsDataStore.data.map { prefs ->
@@ -54,7 +67,13 @@ class SettingsRepository(private val context: Context) {
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: false,
             wakeWordPhrase = prefs[Keys.WAKE_WORD_PHRASE] ?: "Vasea",
             backgroundListening = prefs[Keys.BACKGROUND_LISTENING] ?: false,
-            userName = prefs[Keys.USER_NAME] ?: ""
+            userName = prefs[Keys.USER_NAME] ?: "",
+            biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK_ENABLED] ?: true,
+            biometricLockPrivateTabs = prefs[Keys.BIOMETRIC_LOCK_PRIVATE_TABS] ?: false,
+            liveInternetEnabled = prefs[Keys.LIVE_INTERNET_ENABLED] ?: true,
+            detailedAnswersEnabled = prefs[Keys.DETAILED_ANSWERS_ENABLED] ?: true,
+            holidayMode = HolidayMode.fromId(prefs[Keys.HOLIDAY_MODE] ?: HolidayMode.AUTO.id),
+            dismissedHolidayKey = prefs[Keys.DISMISSED_HOLIDAY_KEY] ?: ""
         )
     }
 
@@ -97,5 +116,29 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setUserName(name: String) {
         context.settingsDataStore.edit { it[Keys.USER_NAME] = name.trim() }
+    }
+
+    suspend fun setBiometricLockEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.BIOMETRIC_LOCK_ENABLED] = enabled }
+    }
+
+    suspend fun setBiometricLockPrivateTabs(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.BIOMETRIC_LOCK_PRIVATE_TABS] = enabled }
+    }
+
+    suspend fun setLiveInternetEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LIVE_INTERNET_ENABLED] = enabled }
+    }
+
+    suspend fun setDetailedAnswersEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.DETAILED_ANSWERS_ENABLED] = enabled }
+    }
+
+    suspend fun setHolidayMode(mode: HolidayMode) {
+        context.settingsDataStore.edit { it[Keys.HOLIDAY_MODE] = mode.id }
+    }
+
+    suspend fun setDismissedHolidayKey(key: String) {
+        context.settingsDataStore.edit { it[Keys.DISMISSED_HOLIDAY_KEY] = key }
     }
 }

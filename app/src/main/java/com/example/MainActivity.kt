@@ -2,9 +2,9 @@ package com.example
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -60,6 +60,7 @@ import com.example.ui.screens.NotesRemindersScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.JarvisTheme
 import com.example.ui.theme.JarvisTokens
+import com.example.ui.theme.SeasonalHolidayManager
 import com.example.voice.WakeWordService
 
 private enum class JarvisDestination(
@@ -75,7 +76,7 @@ private enum class JarvisDestination(
     SETTINGS("settings", "Setări", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -89,6 +90,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val jarvisViewModel: JarvisViewModel = viewModel()
             val settings by jarvisViewModel.settings.collectAsStateWithLifecycle()
+            val holidayInfo = remember(settings.holidayMode) {
+                SeasonalHolidayManager.resolve(settings.holidayMode)
+            }
 
             LaunchedEffect(wokeFromService) {
                 if (wokeFromService) {
@@ -96,8 +100,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            JarvisTheme(accentTheme = settings.accentTheme) {
-                JarvisAppRoot(viewModel = jarvisViewModel)
+            JarvisTheme(
+                accentTheme = settings.accentTheme,
+                holidayInfo = holidayInfo
+            ) {
+                JarvisAppRoot(
+                    viewModel = jarvisViewModel,
+                    reduceAnimations = settings.reduceAnimations
+                )
             }
         }
     }
@@ -109,7 +119,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun JarvisAppRoot(viewModel: JarvisViewModel) {
+private fun JarvisAppRoot(
+    viewModel: JarvisViewModel,
+    reduceAnimations: Boolean
+) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: JarvisDestination.ASSISTANT.route
@@ -124,7 +137,7 @@ private fun JarvisAppRoot(viewModel: JarvisViewModel) {
         }
     }
 
-    JarvisHudBackground {
+    JarvisHudBackground(reduceAnimations = reduceAnimations) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useRail = maxWidth >= 600.dp
 

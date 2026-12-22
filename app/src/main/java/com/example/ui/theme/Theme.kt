@@ -68,6 +68,10 @@ val LocalJarvisColors = staticCompositionLocalOf {
     )
 }
 
+val LocalJarvisHoliday = staticCompositionLocalOf {
+    SeasonalHolidayManager.resolve(HolidayMode.OFF)
+}
+
 val JarvisShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
@@ -78,49 +82,56 @@ val JarvisShapes = Shapes(
 @Composable
 fun JarvisTheme(
     accentTheme: JarvisAccentTheme = JarvisAccentTheme.STARK_CYAN,
+    holidayInfo: SeasonalHolidayInfo = SeasonalHolidayManager.resolve(HolidayMode.OFF),
     content: @Composable () -> Unit
 ) {
+    val primary = holidayInfo.primaryOverride ?: accentTheme.primary
+    val secondary = holidayInfo.secondaryOverride ?: accentTheme.secondary
+    val glow = holidayInfo.glowOverride ?: accentTheme.glow
+    val backdropTop = holidayInfo.backdropTopOverride ?: DeepNavy
+    val backdropBottom = holidayInfo.backdropBottomOverride ?: ObsidianBlack
+
     val extendedColors = JarvisExtendedColors(
-        accent = accentTheme.primary,
-        accentSecondary = accentTheme.secondary,
-        accentGlow = accentTheme.glow,
-        glassSurface = GlassPanelBg,
-        glassSurfaceSubtle = GlassPanelBgSubtle,
-        glassBorder = accentTheme.primary.copy(alpha = 0.22f),
-        glassBorderStrong = accentTheme.primary.copy(alpha = 0.58f),
+        accent = primary,
+        accentSecondary = secondary,
+        accentGlow = glow,
+        glassSurface = if (holidayInfo.isActive) backdropTop.copy(alpha = 0.80f) else GlassPanelBg,
+        glassSurfaceSubtle = if (holidayInfo.isActive) backdropBottom.copy(alpha = 0.72f) else GlassPanelBgSubtle,
+        glassBorder = primary.copy(alpha = 0.25f),
+        glassBorderStrong = primary.copy(alpha = 0.62f),
         textPrimary = IceWhite,
         textSecondary = SlateMuted,
         textMuted = SlateSubtle,
         statusOnline = StatusEmerald,
         statusWarning = StatusAmber,
         statusError = StatusCrimson,
-        backdropTop = DeepNavy,
-        backdropBottom = ObsidianBlack
+        backdropTop = backdropTop,
+        backdropBottom = backdropBottom
     )
 
     val colorScheme = darkColorScheme(
-        primary = accentTheme.primary,
+        primary = primary,
         onPrimary = ObsidianBlack,
-        primaryContainer = accentTheme.primary.copy(alpha = 0.18f),
+        primaryContainer = primary.copy(alpha = 0.18f),
         onPrimaryContainer = IceWhite,
-        secondary = accentTheme.secondary,
-        onSecondary = IceWhite,
-        secondaryContainer = accentTheme.secondary.copy(alpha = 0.20f),
+        secondary = secondary,
+        onSecondary = ObsidianBlack,
+        secondaryContainer = secondary.copy(alpha = 0.20f),
         onSecondaryContainer = IceWhite,
         tertiary = CyanSoft,
         onTertiary = ObsidianBlack,
-        background = ObsidianBlack,
+        background = backdropBottom,
         onBackground = IceWhite,
-        surface = DeepNavy,
+        surface = backdropTop,
         onSurface = IceWhite,
         surfaceVariant = NavySurface,
         onSurfaceVariant = SlateMuted,
-        surfaceContainerLowest = ObsidianBlack,
-        surfaceContainerLow = DeepNavy,
+        surfaceContainerLowest = backdropBottom,
+        surfaceContainerLow = backdropTop,
         surfaceContainer = NavySurface,
         surfaceContainerHigh = NavySurfaceElevated,
         surfaceContainerHighest = Color(0xFF142A4F),
-        outline = accentTheme.primary.copy(alpha = 0.30f),
+        outline = primary.copy(alpha = 0.30f),
         outlineVariant = Color(0xFF1C3252),
         error = StatusCrimson,
         onError = ObsidianBlack,
@@ -128,7 +139,10 @@ fun JarvisTheme(
         onErrorContainer = Color(0xFFFFD6D6)
     )
 
-    CompositionLocalProvider(LocalJarvisColors provides extendedColors) {
+    CompositionLocalProvider(
+        LocalJarvisColors provides extendedColors,
+        LocalJarvisHoliday provides holidayInfo
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = JarvisTypography,
@@ -141,4 +155,6 @@ fun JarvisTheme(
 object JarvisTokens {
     val colors: JarvisExtendedColors
         @Composable get() = LocalJarvisColors.current
+    val holiday: SeasonalHolidayInfo
+        @Composable get() = LocalJarvisHoliday.current
 }

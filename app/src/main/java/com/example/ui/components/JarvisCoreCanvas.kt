@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.CoreVisualState
+import com.example.ui.theme.ActiveHoliday
 import com.example.ui.theme.JarvisTokens
 import kotlin.math.PI
 import kotlin.math.cos
@@ -46,6 +47,7 @@ fun JarvisCoreCanvas(
     coreSize: Dp = 188.dp
 ) {
     val colors = JarvisTokens.colors
+    val holiday = JarvisTokens.holiday
     val primaryColor = when (state) {
         CoreVisualState.ERROR -> colors.statusError
         CoreVisualState.THINKING -> colors.accentSecondary
@@ -190,9 +192,14 @@ fun JarvisCoreCanvas(
             val outerTopLeft = Offset(center.x - outerRingR, center.y - outerRingR)
             rotate(degrees = outerAngle, pivot = center) {
                 val segments = listOf(0f to 62f, 90f to 74f, 185f to 58f, 270f to 68f)
-                segments.forEach { (start, sweep) ->
+                segments.forEachIndexed { idx, (start, sweep) ->
+                    val segColor = if (holiday.holiday == ActiveHoliday.CHRISTMAS && idx % 2 == 1) {
+                        secondaryColor
+                    } else {
+                        primaryColor
+                    }
                     drawArc(
-                        color = primaryColor.copy(alpha = 0.82f),
+                        color = segColor.copy(alpha = 0.86f),
                         startAngle = start,
                         sweepAngle = sweep,
                         useCenter = false,
@@ -201,6 +208,31 @@ fun JarvisCoreCanvas(
                         style = Stroke(width = baseRadius * 0.036f, cap = StrokeCap.Round)
                     )
                 }
+            }
+
+            // 3b. Stea / sclipire festivă discreta în partea de sus în timpul sărbătorilor
+            if (holiday.isActive) {
+                val starCenter = Offset(center.x, center.y - baseRadius * 0.94f)
+                val starArm = baseRadius * (0.055f + pulse * 0.02f)
+                drawLine(
+                    color = secondaryColor.copy(alpha = 0.9f),
+                    start = Offset(starCenter.x, starCenter.y - starArm),
+                    end = Offset(starCenter.x, starCenter.y + starArm),
+                    strokeWidth = 2.6f,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = secondaryColor.copy(alpha = 0.9f),
+                    start = Offset(starCenter.x - starArm, starCenter.y),
+                    end = Offset(starCenter.x + starArm, starCenter.y),
+                    strokeWidth = 2.6f,
+                    cap = StrokeCap.Round
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.85f),
+                    radius = 2.5f,
+                    center = starCenter
+                )
             }
 
             // 4. Inel intermediar secundar (contra-rotație)

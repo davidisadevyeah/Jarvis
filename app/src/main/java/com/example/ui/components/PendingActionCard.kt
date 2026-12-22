@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Language
@@ -56,6 +57,7 @@ fun PendingActionCard(
     onDismiss: () -> Unit,
     onSelectContact: (DeviceContactEntry, ContactActionPurpose, String) -> Unit,
     onRequestContactsPermission: () -> Unit,
+    requiresBiometric: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = JarvisTokens.colors
@@ -105,9 +107,9 @@ fun PendingActionCard(
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "CONFIRMARE NECESARĂ",
+                    text = if (requiresBiometric) "CONFIRMARE + AMPRENTĂ" else "CONFIRMARE NECESARĂ",
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.statusWarning
+                    color = if (requiresBiometric) colors.accent else colors.statusWarning
                 )
                 Text(
                     text = action.title,
@@ -212,12 +214,17 @@ fun PendingActionCard(
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     )
                 ) {
-                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(
+                        imageVector = if (requiresBiometric) Icons.Rounded.Fingerprint else Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = when (action) {
-                            is PendingAction.RequestContactsPermission -> "Acordă acces"
-                            is PendingAction.EnableAccessibility -> "Deschide Setări"
+                        text = when {
+                            action is PendingAction.RequestContactsPermission -> "Acordă acces"
+                            action is PendingAction.EnableAccessibility -> "Deschide Setări"
+                            requiresBiometric -> "Amprentă"
                             else -> "Confirmă"
                         },
                         fontWeight = FontWeight.Bold

@@ -50,13 +50,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.NoteEntity
 import com.example.data.ReminderEntity
+import com.example.security.BiometricAuthHelper
 import com.example.ui.JarvisViewModel
+import com.example.ui.components.BiometricLockedCard
 import com.example.ui.components.GlassCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.theme.JarvisTokens
@@ -70,8 +74,12 @@ fun NotesRemindersScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = JarvisTokens.colors
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
     val notes by viewModel.notes.collectAsStateWithLifecycle()
     val reminders by viewModel.reminders.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val privateUnlocked by viewModel.privateAreaUnlocked.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Notițe, 1 = Mementouri
     var showAddDialog by remember { mutableStateOf(false) }
@@ -81,6 +89,39 @@ fun NotesRemindersScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
         showAddDialog = true
+    }
+
+    if (settings.biometricLockPrivateTabs && !privateUnlocked) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .widthIn(max = 680.dp)
+                .padding(horizontal = 16.dp)
+        ) {
+            Spacer(modifier = Modifier.height(12.dp))
+            SectionHeader(
+                title = "Notițe și Mementouri",
+                subtitle = "Zonă protejată cu amprentă / PIN"
+            )
+            BiometricLockedCard(
+                title = "Notițe protejate",
+                subtitle = "Confirmă cu amprenta sau codul PIN pentru a vedea notițele și mementourile tale.",
+                onUnlockClick = {
+                    if (activity != null) {
+                        BiometricAuthHelper.promptAuthentication(
+                            activity = activity,
+                            title = "Deblochează Notițe",
+                            subtitle = "Confirmă identitatea cu amprenta pentru acces la notițe.",
+                            onSuccess = { viewModel.unlockPrivateArea() },
+                            onCancelOrError = { viewModel.showStatusMessage(it) }
+                        )
+                    } else {
+                        viewModel.unlockPrivateArea()
+                    }
+                }
+            )
+        }
+        return
     }
 
     Box(

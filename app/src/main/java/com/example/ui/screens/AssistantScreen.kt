@@ -65,10 +65,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ai.AiConnectionStatus
 import com.example.data.ChatMessageEntity
+import com.example.security.BiometricAuthHelper
 import com.example.ui.AiTurnState
 import com.example.ui.CoreVisualState
 import com.example.ui.JarvisViewModel
@@ -77,6 +79,8 @@ import com.example.ui.components.JarvisCoreCanvas
 import com.example.ui.components.PendingActionCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TypingIndicatorBubble
+import com.example.ui.theme.ActiveHoliday
+import com.example.ui.theme.HolidayMode
 import com.example.ui.theme.JarvisTokens
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -88,7 +92,9 @@ fun AssistantScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val activity = context as? FragmentActivity
     val colors = JarvisTokens.colors
+    val holiday = JarvisTokens.holiday
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
@@ -169,9 +175,14 @@ fun AssistantScreen(
                     color = colors.textPrimary
                 )
                 Text(
-                    text = if (settings.userName.isNotBlank()) "Bună, ${settings.userName}" else "Asistent Personal AI • RO",
+                    text = when {
+                        holiday.isActive && settings.userName.isNotBlank() -> "${holiday.greetingRo} ${settings.userName}"
+                        holiday.isActive -> holiday.greetingRo
+                        settings.userName.isNotBlank() -> "Bună, ${settings.userName}"
+                        else -> "Asistent Personal AI • RO"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary
+                    color = if (holiday.isActive) colors.accentSecondary else colors.textSecondary
                 )
             }
 
@@ -179,6 +190,13 @@ fun AssistantScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (holiday.isActive) {
+                    StatusPill(
+                        label = holiday.badgeText,
+                        dotColor = colors.accentSecondary,
+                        modifier = Modifier.testTag("holiday_status_badge")
+                    )
+                }
                 if (accessibilityConnected) {
                     StatusPill(
                         label = "ACC",
@@ -205,6 +223,66 @@ fun AssistantScreen(
                     pulsing = connectionStatus == AiConnectionStatus.CHECKING,
                     modifier = Modifier.testTag("ai_connection_badge")
                 )
+            }
+        }
+
+        // Card sezonier Update Sărbători de Iarnă / Crăciun
+        AnimatedVisibility(
+            visible = holiday.isActive && settings.dismissedHolidayKey != holiday.badgeText
+        ) {
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 680.dp)
+                    .padding(vertical = 6.dp)
+                    .testTag("holiday_update_banner"),
+                strongBorder = true
+            ) {
+                Text(
+                    text = holiday.updateTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.accentSecondary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = holiday.updateSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (holiday.holiday == ActiveHoliday.WINTER_COUNTDOWN) {
+                        Surface(
+                            onClick = { viewModel.setHolidayMode(HolidayMode.CHRISTMAS) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.accent,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("preview_christmas_theme_button")
+                        ) {
+                            Box(Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    "Temă Crăciun",
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = { viewModel.dismissHolidayBanner(holiday.badgeText) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.glassSurfaceSubtle,
+                        border = BorderStroke(1.dp, colors.glassBorder),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dismiss_holiday_banner_button")
+                    ) {
+                        Box(Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+                            Text("OK", color = colors.textPrimary, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
             }
         }
 
@@ -330,7 +408,10 @@ fun AssistantScreen(
             }
 
             items(messages, key = { it.id }) { msg ->
-                ChatBubble(message = msg)
+                ChatBubble(
+                    message = msg,
+                    onOpenUrl = { url -> viewModel.openExternalUrl(url) }
+                )
             }
 
             when (val turn = aiTurnState) {
@@ -367,9 +448,23 @@ fun AssistantScreen(
 
         // Cardul de confirmare stă mereu fix deasupra zonei de comandă (nu dispare la scroll!)
         pendingAction?.let { action ->
+            val needsBio = viewModel.requiresBiometric(action)
             PendingActionCard(
                 action = action,
-                onConfirm = { viewModel.confirmPendingAction(it) },
+                requiresBiometric = needsBio,
+                onConfirm = { chosen ->
+                    if (needsBio && activity != null) {
+                        BiometricAuthHelper.promptAuthentication(
+                            activity = activity,
+                            title = "Confirmare privată JARVIS",
+                            subtitle = "Folosește amprenta sau codul PIN pentru: ${chosen.title}",
+                            onSuccess = { viewModel.confirmPendingAction(chosen) },
+                            onCancelOrError = { err -> viewModel.showStatusMessage(err) }
+                        )
+                    } else {
+                        viewModel.confirmPendingAction(chosen)
+                    }
+                },
                 onDismiss = { viewModel.dismissPendingAction() },
                 onSelectContact = { entry, purpose, body ->
                     viewModel.onSelectContactFromDisambiguation(entry, purpose, body)
@@ -383,8 +478,10 @@ fun AssistantScreen(
             )
         }
 
-        // Sugestii rapide (inclusiv comenzi directe offline de control telefon!)
+        // Sugestii rapide (inclusiv comenzi directe offline + căutare internet live!)
         val quickPrompts = listOf(
+            "Știri azi",
+            "Vremea acum",
             "Înapoi",
             "Acasă",
             "Notificări",
@@ -557,12 +654,34 @@ fun AssistantScreen(
 }
 
 @Composable
-private fun ChatBubble(message: ChatMessageEntity) {
+private fun ChatBubble(
+    message: ChatMessageEntity,
+    onOpenUrl: (String) -> Unit = {}
+) {
     val colors = JarvisTokens.colors
     val isUser = message.role == "user"
     val isSystem = message.role == "system"
     val timeStr = remember(message.timestamp) {
         SimpleDateFormat("HH:mm", Locale.forLanguageTag("ro-RO")).format(Date(message.timestamp))
+    }
+
+    val (mainBody, webSources) = remember(message.text) {
+        val marker = "\n\nSurse web:\n"
+        val idx = message.text.indexOf(marker)
+        if (idx < 0) {
+            message.text to emptyList<Pair<String, String>>()
+        } else {
+            val body = message.text.substring(0, idx)
+            val lines = message.text.substring(idx + marker.length).lines()
+            val parsed = lines.mapNotNull { line ->
+                val clean = line.removePrefix("•").trim()
+                val splitIdx = clean.lastIndexOf(": http")
+                if (splitIdx > 0) {
+                    clean.substring(0, splitIdx).trim() to clean.substring(splitIdx + 2).trim()
+                } else null
+            }
+            body to parsed
+        }
     }
 
     Row(
@@ -617,10 +736,38 @@ private fun ChatBubble(message: ChatMessageEntity) {
                     Spacer(modifier = Modifier.height(2.dp))
                 }
                 Text(
-                    text = message.text,
+                    text = mainBody,
                     style = MaterialTheme.typography.bodyLarge,
                     color = if (isSystem) colors.textSecondary else colors.textPrimary
                 )
+                if (webSources.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "SURSE WEB LIVE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accent
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        webSources.forEach { (title, url) ->
+                            Surface(
+                                onClick = { onOpenUrl(url) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.glassSurfaceSubtle,
+                                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.35f)),
+                                modifier = Modifier.heightIn(min = 38.dp)
+                            ) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.accent,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = timeStr,

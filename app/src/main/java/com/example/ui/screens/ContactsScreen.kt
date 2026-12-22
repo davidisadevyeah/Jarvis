@@ -46,11 +46,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.security.BiometricAuthHelper
 import com.example.system.ContactsHelper
 import com.example.system.DeviceContactEntry
 import com.example.system.RomanianTextUtils
 import com.example.ui.JarvisViewModel
+import com.example.ui.components.BiometricLockedCard
 import com.example.ui.components.GlassCard
 import com.example.ui.components.PendingActionCard
 import com.example.ui.components.SectionHeader
@@ -62,6 +65,7 @@ fun ContactsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val activity = context as? FragmentActivity
     val colors = JarvisTokens.colors
 
     var hasPermission by remember { mutableStateOf(ContactsHelper.hasContactsPermission(context)) }
@@ -69,6 +73,8 @@ fun ContactsScreen(
     val allContacts by viewModel.contacts.collectAsStateWithLifecycle()
     val isLoading by viewModel.contactsLoading.collectAsStateWithLifecycle()
     val pendingAction by viewModel.pendingAction.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val privateUnlocked by viewModel.privateAreaUnlocked.collectAsStateWithLifecycle()
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -116,6 +122,27 @@ fun ContactsScreen(
             subtitle = "Citire securizată • Păstrăm emoji-urile, diacriticele și duplicatele separat"
         )
         Spacer(modifier = Modifier.height(14.dp))
+
+        if (settings.biometricLockPrivateTabs && !privateUnlocked) {
+            BiometricLockedCard(
+                title = "Contacte protejate",
+                subtitle = "Confirmă cu amprenta sau codul PIN pentru a vedea agenda telefonului.",
+                onUnlockClick = {
+                    if (activity != null) {
+                        BiometricAuthHelper.promptAuthentication(
+                            activity = activity,
+                            title = "Deblochează Contacte",
+                            subtitle = "Confirmă identitatea cu amprenta pentru acces la agendă.",
+                            onSuccess = { viewModel.unlockPrivateArea() },
+                            onCancelOrError = { viewModel.showStatusMessage(it) }
+                        )
+                    } else {
+                        viewModel.unlockPrivateArea()
+                    }
+                }
+            )
+            return@Column
+        }
 
         if (!hasPermission) {
             GlassCard(modifier = Modifier.fillMaxWidth(), strongBorder = true) {
@@ -176,9 +203,23 @@ fun ContactsScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             pendingAction?.let { action ->
+                val needsBio = viewModel.requiresBiometric(action)
                 PendingActionCard(
                     action = action,
-                    onConfirm = { viewModel.confirmPendingAction(it) },
+                    requiresBiometric = needsBio,
+                    onConfirm = { chosen ->
+                        if (needsBio && activity != null) {
+                            BiometricAuthHelper.promptAuthentication(
+                                activity = activity,
+                                title = "Confirmare privată JARVIS",
+                                subtitle = "Folosește amprenta sau codul PIN pentru: ${chosen.title}",
+                                onSuccess = { viewModel.confirmPendingAction(chosen) },
+                                onCancelOrError = { viewModel.showStatusMessage(it) }
+                            )
+                        } else {
+                            viewModel.confirmPendingAction(chosen)
+                        }
+                    },
                     onDismiss = { viewModel.dismissPendingAction() },
                     onSelectContact = { entry, purpose, body ->
                         viewModel.onSelectContactFromDisambiguation(entry, purpose, body)

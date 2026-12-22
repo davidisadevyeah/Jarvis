@@ -32,7 +32,9 @@ import com.example.system.PhoneActions
 import com.example.system.ResolvedApp
 import com.example.system.RomanianTextUtils
 import com.example.system.VolumeAction
+import com.example.ui.theme.HolidayMode
 import com.example.ui.theme.JarvisAccentTheme
+import com.example.ui.theme.SeasonalHolidayManager
 import com.example.voice.RomanianSpeechManager
 import com.example.voice.RomanianTtsManager
 import com.example.voice.SherpaModelStatus
@@ -146,6 +148,37 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val wakeServiceRunning: StateFlow<Boolean> = WakeWordBridge.isServiceRunning
     val wakeLastHeard: StateFlow<String> = WakeWordBridge.lastHeardPreview
     val accessibilityConnected: StateFlow<Boolean> = AccessibilityBridge.isConnected
+
+    private val _privateAreaUnlocked = MutableStateFlow(false)
+    val privateAreaUnlocked: StateFlow<Boolean> = _privateAreaUnlocked.asStateFlow()
+
+    fun unlockPrivateArea() {
+        _privateAreaUnlocked.value = true
+    }
+
+    fun lockPrivateArea() {
+        _privateAreaUnlocked.value = false
+    }
+
+    fun showStatusMessage(message: String) {
+        _statusBanner.value = message
+    }
+
+    fun requiresBiometric(action: PendingAction): Boolean {
+        if (!settings.value.biometricLockEnabled) return false
+        return when (action) {
+            is PendingAction.DialContact,
+            is PendingAction.ComposeSms,
+            is PendingAction.EnableAccessibility,
+            is PendingAction.ClickOnScreen,
+            is PendingAction.TypeOnScreen,
+            is PendingAction.ReadScreen -> true
+            is PendingAction.GlobalSystemAction ->
+                action.globalAction == GlobalControlAction.LOCK_SCREEN ||
+                    action.globalAction == GlobalControlAction.POWER_DIALOG
+            else -> false
+        }
+    }
 
     fun isAccessibilityEnabled(): Boolean = AccessibilityBridge.isServiceActive(appContext)
 
@@ -317,10 +350,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val history = localRepo.getRecentMessages(limit = 20)
                     .dropLast(1) // excludem mesajul tocmai inserat
+                val currentSettings = settings.value
+                val holidayGreeting = SeasonalHolidayManager.resolve(currentSettings.holidayMode).greetingRo
                 aiRepo.sendMessageStream(
                     userMessage = text,
                     historyEntities = history,
-                    userName = settings.value.userName
+                    userName = currentSettings.userName,
+                    liveInternetEnabled = currentSettings.liveInternetEnabled,
+                    detailedAnswersEnabled = currentSettings.detailedAnswersEnabled,
+                    holidayGreeting = holidayGreeting
                 ).collect { event ->
                     when (event) {
                         is AiStreamEvent.Partial -> {
@@ -838,6 +876,39 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setUserName(name: String) = viewModelScope.launch {
         settingsRepo.setUserName(name)
+    }
+
+    fun setBiometricLockEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setBiometricLockEnabled(enabled)
+    }
+
+    fun setBiometricLockPrivateTabs(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setBiometricLockPrivateTabs(enabled)
+        if (!enabled) _privateAreaUnlocked.value = true
+        else _privateAreaUnlocked.value = false
+    }
+
+    fun setLiveInternetEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setLiveInternetEnabled(enabled)
+    }
+
+    fun setDetailedAnswersEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setDetailedAnswersEnabled(enabled)
+    }
+
+    fun setHolidayMode(mode: HolidayMode) = viewModelScope.launch {
+        settingsRepo.setHolidayMode(mode)
+        settingsRepo.setDismissedHolidayKey("")
+    }
+
+    fun dismissHolidayBanner(holidayKey: String) = viewModelScope.launch {
+        settingsRepo.setDismissedHolidayKey(holidayKey)
+    }
+
+    fun openExternalUrl(url: String) {
+        PhoneActions.openWebsite(appContext, url).onFailure {
+            _statusBanner.value = "Nu am putut deschide linkul."
+        }
     }
 
     fun setWakeWordEnabled(enabled: Boolean) = viewModelScope.launch {
