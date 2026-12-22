@@ -39,8 +39,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -107,10 +113,15 @@ fun AssistantScreen(
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
     val wakeRunning by viewModel.wakeServiceRunning.collectAsStateWithLifecycle()
     val accessibilityConnected by viewModel.accessibilityConnected.collectAsStateWithLifecycle()
+    val activeAiEngine by viewModel.activeAiEngine.collectAsStateWithLifecycle()
+    val gamePilotState by viewModel.gamePilotState.collectAsStateWithLifecycle()
+    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val inputText by viewModel.inputText.collectAsStateWithLifecycle()
 
     val listState = rememberLazyListState()
     var showMicRationale by remember { mutableStateOf(false) }
+    var showGamePickerDialog by remember { mutableStateOf(false) }
+    var gameSearchQuery by remember { mutableStateOf("") }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -187,7 +198,11 @@ fun AssistantScreen(
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(start = 8.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (holiday.isActive) {
@@ -195,6 +210,14 @@ fun AssistantScreen(
                         label = holiday.badgeText,
                         dotColor = colors.accentSecondary,
                         modifier = Modifier.testTag("holiday_status_badge")
+                    )
+                }
+                if (gamePilotState.isRunning) {
+                    StatusPill(
+                        label = if (gamePilotState.isPaused) "PAUZĂ" else "PILOT",
+                        dotColor = if (gamePilotState.isPaused) colors.statusWarning else colors.statusOnline,
+                        pulsing = !gamePilotState.isPaused,
+                        modifier = Modifier.testTag("game_pilot_status_badge")
                     )
                 }
                 if (accessibilityConnected) {
@@ -212,6 +235,24 @@ fun AssistantScreen(
                         modifier = Modifier.testTag("mic_status_indicator")
                     )
                 }
+                val shortEngine = when {
+                    activeAiEngine.startsWith("Gemini", ignoreCase = true) -> "GEMINI"
+                    activeAiEngine.contains("Wikipedia", ignoreCase = true) -> "WIKI"
+                    activeAiEngine.equals("Local", ignoreCase = true) -> "LOCAL"
+                    activeAiEngine.contains("Groq", ignoreCase = true) -> "GROQ"
+                    activeAiEngine.contains("OpenRouter", ignoreCase = true) -> "ROUTER"
+                    else -> "FALLBACK"
+                }
+                StatusPill(
+                    label = shortEngine,
+                    dotColor = when (shortEngine) {
+                        "GEMINI" -> colors.accent
+                        "LOCAL" -> colors.statusOnline
+                        "WIKI" -> colors.accentSecondary
+                        else -> colors.statusWarning
+                    },
+                    modifier = Modifier.testTag("active_ai_engine_badge")
+                )
                 StatusPill(
                     label = when (connectionStatus) {
                         AiConnectionStatus.CONNECTED -> stringResource(R.string.status_online)
@@ -280,6 +321,65 @@ fun AssistantScreen(
                     ) {
                         Box(Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
                             Text("OK", color = colors.textPrimary, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Banner live Pilot Jocuri AI (control autonom pe telefon)
+        AnimatedVisibility(visible = gamePilotState.isRunning) {
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 680.dp)
+                    .padding(vertical = 6.dp)
+                    .testTag("game_pilot_live_banner"),
+                strongBorder = true
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Rounded.SportsEsports, contentDescription = null, tint = colors.accent)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "Pilot AI: ${gamePilotState.targetAppLabel} (#${gamePilotState.movesCount})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = gamePilotState.lastMoveReason.ifBlank { "Pregătire…" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.accent,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        IconButton(
+                            onClick = { viewModel.toggleGamePilotPause() },
+                            modifier = Modifier.testTag("game_pilot_pause_button")
+                        ) {
+                            Icon(
+                                imageVector = if (gamePilotState.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = "Pauză / Continuă",
+                                tint = colors.accent
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.stopGamePilot() },
+                            modifier = Modifier.testTag("game_pilot_stop_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = "Oprește Pilotul",
+                                tint = colors.statusError
+                            )
                         }
                     }
                 }
@@ -478,8 +578,18 @@ fun AssistantScreen(
             )
         }
 
-        // Sugestii rapide (inclusiv comenzi directe offline + căutare internet live!)
+        // Sugestii rapide (focus pe Cameră Live + control telefon + Pilot Jocuri AI!)
         val quickPrompts = listOf(
+            "Cameră Live",
+            "Joacă un joc",
+            "Joacă ecranul",
+            "Oprește jocul",
+            "Stare telefon",
+            "Timer 5 min",
+            "Alarmă la 07:30",
+            "Generează parolă",
+            "10 km în mile",
+            "Wikipedia România",
             "Știri azi",
             "Vremea acum",
             "Înapoi",
@@ -508,11 +618,27 @@ fun AssistantScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             quickPrompts.forEachIndexed { idx, prompt ->
+                val isFeatured = prompt == "Cameră Live" || prompt.startsWith("Joacă")
                 Surface(
-                    onClick = { viewModel.submitUserMessage(prompt, isVoice = false) },
+                    onClick = {
+                        when (prompt) {
+                            "Cameră Live" -> viewModel.openLiveCamera()
+                            "Joacă un joc" -> {
+                                viewModel.refreshInstalledApps()
+                                gameSearchQuery = ""
+                                showGamePickerDialog = true
+                            }
+                            "Joacă ecranul" -> viewModel.queueGamePilotCurrentScreen()
+                            "Oprește jocul" -> viewModel.stopGamePilot()
+                            else -> viewModel.submitUserMessage(prompt, isVoice = false)
+                        }
+                    },
                     shape = RoundedCornerShape(50),
-                    color = colors.glassSurfaceSubtle,
-                    border = BorderStroke(1.dp, colors.glassBorder),
+                    color = if (isFeatured) colors.accent.copy(alpha = 0.18f) else colors.glassSurfaceSubtle,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isFeatured) colors.accent else colors.glassBorder
+                    ),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("quick_prompt_$idx")
@@ -524,7 +650,7 @@ fun AssistantScreen(
                         Text(
                             text = prompt,
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.textPrimary,
+                            color = if (isFeatured) colors.accent else colors.textPrimary,
                             maxLines = 1
                         )
                     }
@@ -612,6 +738,26 @@ fun AssistantScreen(
                     .testTag("chat_input_field")
             )
 
+            // Buton Cameră Live (stil Gemini Live)
+            Surface(
+                onClick = { viewModel.openLiveCamera() },
+                shape = CircleShape,
+                color = colors.glassSurface,
+                border = BorderStroke(1.2.dp, colors.accent.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("open_live_camera_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Videocam,
+                        contentDescription = "Cameră Live",
+                        tint = colors.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
             // Buton principal mare de microfon
             Box(
                 modifier = Modifier
@@ -650,6 +796,100 @@ fun AssistantScreen(
                 )
             }
         }
+    }
+
+    if (showGamePickerDialog) {
+        val filtered = remember(installedApps, gameSearchQuery) {
+            if (gameSearchQuery.isBlank()) installedApps
+            else installedApps.filter {
+                it.label.contains(gameSearchQuery.trim(), ignoreCase = true) ||
+                    it.packageName.contains(gameSearchQuery.trim(), ignoreCase = true)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showGamePickerDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text("Alege jocul de pe telefon", color = colors.textPrimary)
+            },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "JARVIS va lansa jocul ales și va prelua ecranul prin AI cu viziune (Accessibility). Cel mai bine funcționează pe puzzle, turn-based, cărți, idle, merge și trivia.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = gameSearchQuery,
+                        onValueChange = { gameSearchQuery = it },
+                        placeholder = { Text("Caută joc / aplicație…") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accent,
+                            unfocusedBorderColor = colors.glassBorder,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(filtered.take(60), key = { it.packageName }) { app ->
+                            Surface(
+                                onClick = {
+                                    showGamePickerDialog = false
+                                    viewModel.queueGamePilotForApp(app)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.glassSurfaceSubtle,
+                                border = BorderStroke(1.dp, colors.glassBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.SportsEsports,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = app.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showGamePickerDialog = false
+                    viewModel.queueGamePilotCurrentScreen()
+                }) {
+                    Text("Joacă ecranul curent", color = colors.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGamePickerDialog = false }) {
+                    Text("Închide", color = colors.textSecondary)
+                }
+            }
+        )
     }
 }
 

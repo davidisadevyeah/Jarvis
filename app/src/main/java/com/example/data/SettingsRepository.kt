@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.ai.FallbackProvider
 import com.example.ui.theme.HolidayMode
 import com.example.ui.theme.JarvisAccentTheme
 import kotlinx.coroutines.flow.Flow
@@ -33,7 +34,12 @@ data class JarvisSettings(
     val liveInternetEnabled: Boolean = true,
     val detailedAnswersEnabled: Boolean = true,
     val holidayMode: HolidayMode = HolidayMode.AUTO,
-    val dismissedHolidayKey: String = ""
+    val dismissedHolidayKey: String = "",
+    val fallbackAiEnabled: Boolean = true,
+    val fallbackProvider: FallbackProvider = FallbackProvider.AUTO_POLLINATIONS,
+    val fallbackEndpoint: String = "",
+    val fallbackModel: String = "",
+    val fallbackApiKey: String = ""
 )
 
 class SettingsRepository(private val context: Context) {
@@ -54,6 +60,11 @@ class SettingsRepository(private val context: Context) {
         val DETAILED_ANSWERS_ENABLED = booleanPreferencesKey("detailed_answers_enabled")
         val HOLIDAY_MODE = stringPreferencesKey("holiday_mode")
         val DISMISSED_HOLIDAY_KEY = stringPreferencesKey("dismissed_holiday_key")
+        val FALLBACK_AI_ENABLED = booleanPreferencesKey("fallback_ai_enabled")
+        val FALLBACK_PROVIDER = stringPreferencesKey("fallback_provider")
+        val FALLBACK_ENDPOINT = stringPreferencesKey("fallback_endpoint")
+        val FALLBACK_MODEL = stringPreferencesKey("fallback_model")
+        val FALLBACK_API_KEY = stringPreferencesKey("fallback_api_key")
     }
 
     val settingsFlow: Flow<JarvisSettings> = context.settingsDataStore.data.map { prefs ->
@@ -73,7 +84,12 @@ class SettingsRepository(private val context: Context) {
             liveInternetEnabled = prefs[Keys.LIVE_INTERNET_ENABLED] ?: true,
             detailedAnswersEnabled = prefs[Keys.DETAILED_ANSWERS_ENABLED] ?: true,
             holidayMode = HolidayMode.fromId(prefs[Keys.HOLIDAY_MODE] ?: HolidayMode.AUTO.id),
-            dismissedHolidayKey = prefs[Keys.DISMISSED_HOLIDAY_KEY] ?: ""
+            dismissedHolidayKey = prefs[Keys.DISMISSED_HOLIDAY_KEY] ?: "",
+            fallbackAiEnabled = prefs[Keys.FALLBACK_AI_ENABLED] ?: true,
+            fallbackProvider = FallbackProvider.fromId(prefs[Keys.FALLBACK_PROVIDER] ?: FallbackProvider.AUTO_POLLINATIONS.id),
+            fallbackEndpoint = prefs[Keys.FALLBACK_ENDPOINT] ?: "",
+            fallbackModel = prefs[Keys.FALLBACK_MODEL] ?: "",
+            fallbackApiKey = prefs[Keys.FALLBACK_API_KEY] ?: ""
         )
     }
 
@@ -140,5 +156,25 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDismissedHolidayKey(key: String) {
         context.settingsDataStore.edit { it[Keys.DISMISSED_HOLIDAY_KEY] = key }
+    }
+
+    suspend fun setFallbackAiEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.FALLBACK_AI_ENABLED] = enabled }
+    }
+
+    suspend fun setFallbackProvider(provider: FallbackProvider) {
+        context.settingsDataStore.edit { it[Keys.FALLBACK_PROVIDER] = provider.id }
+    }
+
+    suspend fun setFallbackEndpoint(endpoint: String) {
+        context.settingsDataStore.edit { it[Keys.FALLBACK_ENDPOINT] = endpoint.trim() }
+    }
+
+    suspend fun setFallbackModel(model: String) {
+        context.settingsDataStore.edit { it[Keys.FALLBACK_MODEL] = model.trim() }
+    }
+
+    suspend fun setFallbackApiKey(apiKey: String) {
+        context.settingsDataStore.edit { it[Keys.FALLBACK_API_KEY] = apiKey.trim() }
     }
 }

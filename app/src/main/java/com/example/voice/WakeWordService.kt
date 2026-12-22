@@ -1,5 +1,6 @@
 package com.example.voice
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -15,14 +18,19 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 
+private const val TAG = "WakeWordService"
+
 /**
  * Serviciu de prim-plan (foregroundServiceType="microphone") pentru ascultarea
  * cuvântului de activare „Vasea” cu indicator vizibil și buton de oprire imediată.
+ * Protejat împotriva crash-urilor Android 14/15/16 (SecurityException, ForegroundServiceType, ikon).
  */
 class WakeWordService : Service() {
 
@@ -30,6 +38,7 @@ class WakeWordService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private var wakePhrase: String = "Vasea"
     private var isStopping = false
+    private var consecutiveErrors = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -38,13 +47,55 @@ class WakeWordService : Service() {
             stopSelfCleanly()
             return START_NOT_STICKY
         }
+
+        // 1. Verificăm permisiunea RECORD_AUDIO ÎNAINTE de startForeground(MICROPHONE)
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            WakeWordBridge.emitError("Permisiunea de microfon lipsește. Acordă acces la microfon și încearcă din nou.")
+            WakeWordBridge.setServiceRunning(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         wakePhrase = intent?.getStringExtra(EXTRA_PHRASE)?.takeIf { it.isNotBlank() } ?: "Vasea"
         isStopping = false
-        ensureNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification(wakePhrase))
+        consecutiveErrors = 0
+
+        try {
+            ensureNotificationChannel()
+            val notification = buildNotification(wakePhrase)
+            val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+        } catch (e: Exception) {
+            Log.e(TAG, "Eroare la pornirea serviciului foreground de microfon", e)
+            WakeWordBridge.emitError(
+                "Android a blocat pornirea ascultării în fundal: ${e.localizedMessage ?: "eroare de permisiune"}."
+            )
+            WakeWordBridge.setServiceRunning(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        WakeWordBridge.clearError()
         WakeWordBridge.setServiceRunning(true)
-        scheduleRestart(300L)
-        return START_STICKY
+
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            WakeWordBridge.emitError(
+                "Serviciul de recunoaștere vocală lipsește pe dispozitiv. Verifică Google Speech Services."
+            )
+            stopSelfCleanly()
+            return START_NOT_STICKY
+        }
+
+        scheduleRestart(450L)
+        return START_NOT_STICKY
     }
 
     private fun scheduleRestart(delayMs: Long) {
@@ -54,28 +105,69 @@ class WakeWordService : Service() {
     }
 
     private fun startDetectionCycle() {
-        if (isStopping || !SpeechRecognizer.isRecognitionAvailable(this)) return
+        if (isStopping) return
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            WakeWordBridge.emitError("Permisiunea de microfon a fost revocată. Opresc wake-word.")
+            stopSelfCleanly()
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            WakeWordBridge.emitError("Recunoașterea vocală nu este disponibilă momentan.")
+            stopSelfCleanly()
+            return
+        }
+
         destroyRecognizer()
-        val sr = SpeechRecognizer.createSpeechRecognizer(applicationContext)
+        val sr = try {
+            SpeechRecognizer.createSpeechRecognizer(applicationContext)
+        } catch (e: Exception) {
+            Log.e(TAG, "Nu s-a putut crea SpeechRecognizer", e)
+            WakeWordBridge.emitError("Nu s-a putut inițializa motorul vocal local.")
+            stopSelfCleanly()
+            return
+        }
         recognizer = sr
         sr.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onReadyForSpeech(params: Bundle?) {
+                consecutiveErrors = 0
+            }
+
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
 
             override fun onError(error: Int) {
-                if (!isStopping) {
-                    val backoff = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 2500L else 1400L
-                    scheduleRestart(backoff)
+                if (isStopping) return
+                when (error) {
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                        WakeWordBridge.emitError("Permisiunea de microfon lipsește pentru wake-word.")
+                        stopSelfCleanly()
+                    }
+                    SpeechRecognizer.ERROR_CLIENT -> {
+                        consecutiveErrors++
+                        if (consecutiveErrors >= 5) {
+                            WakeWordBridge.emitError("Motorul vocal a returnat erori repetate. Opresc ascultarea.")
+                            stopSelfCleanly()
+                        } else {
+                            scheduleRestart(2200L)
+                        }
+                    }
+                    else -> {
+                        val backoff = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 2800L else 1500L
+                        scheduleRestart(backoff)
+                    }
                 }
             }
 
             override fun onResults(results: Bundle?) {
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                 handleTranscripts(matches)
-                scheduleRestart(900L)
+                scheduleRestart(1000L)
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
@@ -94,8 +186,9 @@ class WakeWordService : Service() {
         }
         try {
             sr.startListening(intent)
-        } catch (_: Exception) {
-            scheduleRestart(2500L)
+        } catch (e: Exception) {
+            Log.w(TAG, "Eroare startListening wake-word", e)
+            scheduleRestart(2800L)
         }
     }
 
@@ -105,7 +198,6 @@ class WakeWordService : Service() {
             WakeWordBridge.updateHeardPreview(text.takeLast(60))
             if (WakeWordBridge.matchesWakePhrase(text, wakePhrase)) {
                 WakeWordBridge.emitWakeDetected(wakePhrase)
-                // Reîmprospătăm aplicația în prim-plan la detectare dacă e posibil
                 val launch = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     putExtra(EXTRA_WAKE_TRIGGERED, true)
@@ -129,7 +221,14 @@ class WakeWordService : Service() {
         handler.removeCallbacksAndMessages(null)
         destroyRecognizer()
         WakeWordBridge.setServiceRunning(false)
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        }
         stopSelf()
     }
 
@@ -176,11 +275,13 @@ class WakeWordService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_mic)
             .setContentTitle("JARVIS — Microfon activ")
             .setContentText("Ascult local fraza de activare „$phrase”.")
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openPending)
             .addAction(0, "Oprește", stopPending)
             .build()
@@ -193,18 +294,33 @@ class WakeWordService : Service() {
         const val EXTRA_PHRASE = "extra_wake_phrase"
         const val EXTRA_WAKE_TRIGGERED = "extra_wake_triggered"
 
-        fun start(context: Context, phrase: String) {
+        fun start(context: Context, phrase: String): Result<Unit> = runCatching {
+            val hasMic = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                throw SecurityException("Acordă mai întâi permisiunea de microfon pentru wake-word.")
+            }
             val intent = Intent(context, WakeWordService::class.java).apply {
-                putExtra(EXTRA_PHRASE, phrase)
+                putExtra(EXTRA_PHRASE, phrase.trim().ifBlank { "Vasea" })
             }
             ContextCompat.startForegroundService(context, intent)
+        }.onFailure { err ->
+            Log.e(TAG, "Nu s-a putut porni WakeWordService", err)
+            WakeWordBridge.emitError(
+                err.localizedMessage ?: "Nu s-a putut porni serviciul wake-word."
+            )
+            WakeWordBridge.setServiceRunning(false)
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, WakeWordService::class.java).apply {
-                action = ACTION_STOP
+            runCatching {
+                val intent = Intent(context, WakeWordService::class.java).apply {
+                    action = ACTION_STOP
+                }
+                context.stopService(intent)
             }
-            context.stopService(intent)
             WakeWordBridge.setServiceRunning(false)
         }
     }

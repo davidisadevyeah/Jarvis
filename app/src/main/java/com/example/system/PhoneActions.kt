@@ -253,6 +253,89 @@ object PhoneActions {
         openWebsite(context, url).getOrThrow()
     }
 
+    fun searchYouTube(context: Context, query: String): Result<Unit> = runCatching {
+        val url = "https://www.youtube.com/results?search_query=${Uri.encode(query.trim())}"
+        openWebsite(context, url).getOrThrow()
+    }
+
+    fun openMapsSearch(context: Context, query: String): Result<Unit> = runCatching {
+        val geoUri = Uri.parse("geo:0,0?q=${Uri.encode(query.trim())}")
+        val mapIntent = Intent(Intent.ACTION_VIEW, geoUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(mapIntent)
+        } catch (_: Exception) {
+            openWebsite(context, "https://www.google.com/maps/search/?api=1&query=${Uri.encode(query.trim())}")
+                .getOrThrow()
+        }
+    }
+
+    fun setTimer(context: Context, seconds: Int, label: String): Result<Unit> = runCatching {
+        val safeSec = seconds.coerceAtLeast(1)
+        val intent = Intent(android.provider.AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(android.provider.AlarmClock.EXTRA_LENGTH, safeSec)
+            putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label.ifBlank { "Timer JARVIS" })
+            putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun setAlarm(context: Context, hour: Int, minute: Int, label: String): Result<Unit> = runCatching {
+        val intent = Intent(android.provider.AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
+            putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
+            putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label.ifBlank { "Alarmă JARVIS" })
+            putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun addCalendarEvent(context: Context, title: String, beginMillis: Long): Result<Unit> = runCatching {
+        val intent = Intent(Intent.ACTION_INSERT).apply {
+            data = android.provider.CalendarContract.Events.CONTENT_URI
+            putExtra(android.provider.CalendarContract.Events.TITLE, title.ifBlank { "Eveniment JARVIS" })
+            putExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, beginMillis)
+            putExtra(android.provider.CalendarContract.EXTRA_EVENT_END_TIME, beginMillis + 3_600_000L)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun openWhatsAppMessage(context: Context, phoneDigits: String, message: String): Result<Unit> = runCatching {
+        val cleaned = phoneDigits.filter { it.isDigit() }
+        val url = if (cleaned.length >= 6) {
+            "https://wa.me/$cleaned?text=${Uri.encode(message)}"
+        } else {
+            "https://api.whatsapp.com/send?text=${Uri.encode(message)}"
+        }
+        openWebsite(context, url).getOrThrow()
+    }
+
+    fun openEmailComposer(context: Context, to: String, subject: String, body: String): Result<Unit> = runCatching {
+        val intent = Intent(Intent.ACTION_SENDTO).apply {
+            data = Uri.parse("mailto:")
+            if (to.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(to.trim()))
+            if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject.trim())
+            if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body.trim())
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun shareText(context: Context, text: String): Result<Unit> = runCatching {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        val chooser = Intent.createChooser(sendIntent, "Distribuie prin…").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
     fun openAppPermissionSettings(context: Context) {
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", context.packageName, null)

@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.Celebration
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -38,7 +39,9 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -73,6 +76,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.AiConnectionStatus
+import com.example.ai.FallbackProvider
 import com.example.security.BiometricAuthHelper
 import com.example.security.BiometricAvailability
 import com.example.system.PhoneActions
@@ -103,9 +107,11 @@ fun SettingsScreen(
     val romanianVoice by viewModel.romanianVoiceAvailable.collectAsStateWithLifecycle()
     val wakeRunning by viewModel.wakeServiceRunning.collectAsStateWithLifecycle()
     val wakeLastHeard by viewModel.wakeLastHeard.collectAsStateWithLifecycle()
+    val wakeLastError by viewModel.wakeLastError.collectAsStateWithLifecycle()
     val sherpaStatus by viewModel.sherpaStatus.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val accessibilityConnected by viewModel.accessibilityConnected.collectAsStateWithLifecycle()
+    val gamePilotState by viewModel.gamePilotState.collectAsStateWithLifecycle()
     var accessibilityEnabled by remember { mutableStateOf(viewModel.isAccessibilityEnabled()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         accessibilityEnabled = viewModel.isAccessibilityEnabled()
@@ -118,9 +124,15 @@ fun SettingsScreen(
     var showClearDialog by remember { mutableStateOf(false) }
     var wakePhraseDraft by remember(settings.wakeWordPhrase) { mutableStateOf(settings.wakeWordPhrase) }
     var userNameDraft by remember(settings.userName) { mutableStateOf(settings.userName) }
+    var fallbackEndpointDraft by remember(settings.fallbackEndpoint) { mutableStateOf(settings.fallbackEndpoint) }
+    var fallbackModelDraft by remember(settings.fallbackModel) { mutableStateOf(settings.fallbackModel) }
+    var fallbackApiKeyDraft by remember(settings.fallbackApiKey) { mutableStateOf(settings.fallbackApiKey) }
 
     val hasMicPermission = ContextCompat.checkSelfPermission(
         context, Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+    val hasCameraPermission = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.CAMERA
     ) == PackageManager.PERMISSION_GRANTED
     val hasContactsPermission = ContextCompat.checkSelfPermission(
         context, Manifest.permission.READ_CONTACTS
@@ -129,6 +141,10 @@ fun SettingsScreen(
         ContextCompat.checkSelfPermission(
             context, Manifest.permission.POST_NOTIFICATIONS
         ) == PackageManager.PERMISSION_GRANTED
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {}
 
     val micLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -283,6 +299,162 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // 1.0 Fallback AI (Non-Gemini)
+        item {
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("fallback_ai_settings_card"),
+                strongBorder = settings.fallbackAiEnabled
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.accent)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Fallback AI (Non-Gemini)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary
+                        )
+                    }
+                    StatusPill(
+                        label = if (settings.fallbackAiEnabled) "ACTIV" else "OFF",
+                        dotColor = if (settings.fallbackAiEnabled) colors.statusOnline else colors.textMuted
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Când atingi limita Gemini (HTTP 429), la timeout sau dacă lipsește Firebase, JARVIS trece automat pe un model non-Gemini (Pollinations gratuit fără cheie, Groq, OpenRouter, Ollama sau Wikipedia RO).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+                SwitchSettingRow(
+                    title = "Activează rezerva automată non-Gemini",
+                    subtitle = "Continuă conversațiile chiar și când Gemini e indisponibil.",
+                    checked = settings.fallbackAiEnabled,
+                    onCheckedChange = viewModel::setFallbackAiEnabled,
+                    testTag = "toggle_fallback_ai"
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FallbackProvider.entries.forEach { provider ->
+                        val selected = settings.fallbackProvider == provider
+                        val shortLabel = when (provider) {
+                            FallbackProvider.AUTO_POLLINATIONS -> "Pollinations"
+                            FallbackProvider.GROQ -> "Groq"
+                            FallbackProvider.OPENROUTER -> "OpenRouter"
+                            FallbackProvider.CUSTOM -> "Custom"
+                        }
+                        Surface(
+                            onClick = { viewModel.setFallbackProvider(provider) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) colors.accent.copy(alpha = 0.22f) else colors.glassSurfaceSubtle,
+                            border = BorderStroke(
+                                width = if (selected) 1.8.dp else 1.dp,
+                                color = if (selected) colors.accent else colors.glassBorder
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("fallback_provider_${provider.id.lowercase()}")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 2.dp)) {
+                                Text(
+                                    text = shortLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) colors.accent else colors.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+                if (settings.fallbackProvider != FallbackProvider.AUTO_POLLINATIONS) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = fallbackEndpointDraft,
+                        onValueChange = { fallbackEndpointDraft = it },
+                        label = { Text("Endpoint URL (opțional)") },
+                        placeholder = { Text(settings.fallbackProvider.defaultEndpoint.ifBlank { "https://.../v1/chat/completions" }) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accent,
+                            unfocusedBorderColor = colors.glassBorder,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = fallbackModelDraft,
+                        onValueChange = { fallbackModelDraft = it },
+                        label = { Text("Nume model (opțional)") },
+                        placeholder = { Text(settings.fallbackProvider.defaultModel) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accent,
+                            unfocusedBorderColor = colors.glassBorder,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = fallbackApiKeyDraft,
+                        onValueChange = { fallbackApiKeyDraft = it },
+                        label = { Text("Cheie API proprie (stocată doar local)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accent,
+                            unfocusedBorderColor = colors.glassBorder,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.setFallbackEndpoint(fallbackEndpointDraft)
+                            viewModel.setFallbackModel(fallbackModelDraft)
+                            viewModel.setFallbackApiKey(fallbackApiKeyDraft)
+                            viewModel.showStatusMessage("Configurația Fallback AI a fost salvată local.")
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("save_fallback_config_button"),
+                        border = BorderStroke(1.dp, colors.accent)
+                    ) {
+                        Text("Salvează configurația providerului", color = colors.accent)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = { viewModel.testFallbackAiConnection() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("test_fallback_ai_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Testează Fallback AI", color = MaterialTheme.colorScheme.onPrimary)
                 }
             }
         }
@@ -575,6 +747,86 @@ fun SettingsScreen(
             }
         }
 
+        // 1e. Pilot Jocuri AI (Control Ecran cu Viziune)
+        item {
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("game_pilot_settings_card"),
+                strongBorder = gamePilotState.isRunning
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Rounded.SportsEsports, contentDescription = null, tint = colors.accent)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Pilot Jocuri AI (Ecran Live)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary
+                        )
+                    }
+                    StatusPill(
+                        label = when {
+                            gamePilotState.isRunning && gamePilotState.isPaused -> "PAUZĂ"
+                            gamePilotState.isRunning -> "ACTIV"
+                            else -> "OPRIT"
+                        },
+                        dotColor = when {
+                            gamePilotState.isRunning && !gamePilotState.isPaused -> colors.statusOnline
+                            gamePilotState.isRunning -> colors.statusWarning
+                            else -> colors.textMuted
+                        },
+                        pulsing = gamePilotState.isRunning && !gamePilotState.isPaused
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Capturează ecranul real prin Accessibility (Android 11+), îl trimite la AI cu viziune (Gemini Vision sau fallback vision configurat) și execută atingeri/glisări automate în jocul ales de pe telefon.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Optim pentru: jocuri puzzle, turn-based, cărți, merge, idle și trivia. Jocurile ultra-rapide (shootere/racing) nu pot fi jucate fluid din cauza latenței AI. Plățile, Google Play, Setările și parolele sunt blocate automat.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.accent
+                )
+                if (gamePilotState.isRunning) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "${gamePilotState.targetAppLabel} • ${gamePilotState.movesCount} mișcări • ${gamePilotState.engineLabel}: ${gamePilotState.lastMoveReason}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.statusOnline
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            if (gamePilotState.isRunning) viewModel.stopGamePilot()
+                            else viewModel.queueGamePilotCurrentScreen()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("game_pilot_toggle_button"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (gamePilotState.isRunning) colors.statusError else colors.accent
+                        )
+                    ) {
+                        Text(
+                            text = if (gamePilotState.isRunning) "Oprește Pilotul AI" else "Pornește pe ecranul activ",
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+            }
+        }
+
         // 1c. Aplicații detectate pe telefon (control local offline)
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -801,11 +1053,30 @@ fun SettingsScreen(
                         if (enable && !hasMicPermission) {
                             micLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         } else {
+                            if (enable && !hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
                             viewModel.setBackgroundListening(enable, hasMicPermission)
                         }
                     },
                     testTag = "toggle_background_listening"
                 )
+                if (!wakeLastError.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.statusError.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, colors.statusError.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = wakeLastError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusError,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(6.dp))
                 OutlinedTextField(
                     value = wakePhraseDraft,
@@ -904,6 +1175,15 @@ fun SettingsScreen(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 PermissionRow(
+                    name = "Cameră",
+                    reason = "Mod Cameră Live (stil Gemini Live) pentru vedere și analiză în timp real.",
+                    granted = hasCameraPermission,
+                    onAction = {
+                        if (hasCameraPermission) PhoneActions.openAppPermissionSettings(context)
+                        else cameraLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                )
+                PermissionRow(
                     name = "Microfon",
                     reason = "Comenzi vocale și cuvânt de activare „Vasea”.",
                     granted = hasMicPermission,
@@ -974,7 +1254,7 @@ fun SettingsScreen(
                 Text("Despre JARVIS", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Versiunea 1.4 • Asistent personal nativ Android (Kotlin + Jetpack Compose).\n\nMotor AI: Google Gemini securizat prin Firebase AI Logic, App Check și Google Search Grounding (internet live, fără chei API în APK).\nSecuritate: Autentificare biometrică / amprentă pentru acțiuni și zone private.\nTeme sezoniere: Update automat de Sărbători de Iarnă, Crăciun (24–26 dec), Revelion (31 dec – 2 ian) și Crăciun pe rit vechi (6–7 ian).\nStocare locală: Room Database și DataStore.\nControl telefon: Android AccessibilityService (doar la comandă explicită, parolele sunt blocate).\n\nFuncții care necesită configurare suplimentară opțională:\n• Serviciul Accessibility: se activează manual din Setări → Accesibilitate → Aplicații instalate → JARVIS.\n• Motorul nativ sherpa-onnx KWS: necesită includerea bibliotecii native libsherpa-onnx-jni.so și a fișierelor de model Zipformer KWS (encoder/decoder/joiner.onnx, tokens.txt) în build.\n• Pachetul vocal românesc ro-RO: dacă lipsește pe dispozitiv, se descarcă gratuit din Setările TTS Android.",
+                    text = "Versiunea 1.7 • Asistent personal nativ Android (Kotlin + Jetpack Compose).\n\nCameră Live (stil Gemini Live): streaming video CameraX cu analiză în timp real prin Gemini Vision / Fallback Vision, răspuns vocal în română, mod Auto 5s, lanternă și schimbare cameră față/spate.\nPilot Jocuri AI: capturează ecranul real prin Android AccessibilityService (Android 11+), îl analizează cu AI cu viziune și apasă/glisează automat în jocurile instalate pe telefon, cu bară plutitoare STOP / PAUZĂ.\nMotor AI principal: Google Gemini prin Firebase AI Logic, App Check și Google Search Grounding (internet live).\nMotor AI de rezervă (non-Gemini): failover automat către Pollinations AI (gratuit, fără cheie), Groq, OpenRouter, Ollama/Custom sau Wikipedia RO REST API.\nSecuritate: Autentificare biometrică / amprentă pentru acțiuni și zone private.\nTeme sezoniere: Update automat de Sărbători de Iarnă, Crăciun (24–26 dec), Revelion (31 dec – 2 ian) și Crăciun pe rit vechi (6–7 ian).\nWake-Word: serviciu foreground microfon protejat pentru Android 14/15/16.\nStocare locală: Room Database și DataStore.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )

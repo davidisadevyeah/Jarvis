@@ -7,12 +7,19 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.accessibility.AccessibilityBridge
+import com.example.accessibility.GamePilotController
+import com.example.accessibility.GamePilotState
 import com.example.accessibility.GlobalControlAction
 import com.example.accessibility.SwipeDirection
 import com.example.ai.AiConnectionStatus
 import com.example.ai.AiStreamEvent
 import com.example.ai.AppCheckDiagnostics
+import com.example.ai.FallbackAiClient
+import com.example.ai.FallbackAiConfig
+import com.example.ai.FallbackProvider
 import com.example.ai.JarvisAiRepository
+import com.example.ai.LiveCameraVisionClient
+import com.example.ai.LiveVisionEvent
 import com.example.ai.getAppCheckDiagnostics
 import com.example.data.ChatMessageEntity
 import com.example.data.JarvisDatabase
@@ -26,6 +33,7 @@ import com.example.system.CommandParser
 import com.example.system.ContactActionPurpose
 import com.example.system.ContactsHelper
 import com.example.system.DeviceContactEntry
+import com.example.system.LocalUtilities
 import com.example.system.ParsedCommand
 import com.example.system.PendingAction
 import com.example.system.PhoneActions
@@ -71,6 +79,14 @@ sealed interface AiTurnState {
     data class Streaming(val text: String) : AiTurnState
     data class Error(val message: String) : AiTurnState
 }
+
+data class LiveCameraUiState(
+    val isAnalyzing: Boolean = false,
+    val streamingText: String = "",
+    val lastUserPrompt: String = "",
+    val engineLabel: String = "",
+    val error: String? = null
+)
 
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
@@ -147,7 +163,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     val wakeServiceRunning: StateFlow<Boolean> = WakeWordBridge.isServiceRunning
     val wakeLastHeard: StateFlow<String> = WakeWordBridge.lastHeardPreview
+    val wakeLastError: StateFlow<String?> = WakeWordBridge.lastError
     val accessibilityConnected: StateFlow<Boolean> = AccessibilityBridge.isConnected
+    val gamePilotState: StateFlow<GamePilotState> = GamePilotController.state
+
+    private val _activeAiEngine = MutableStateFlow("Gemini")
+    val activeAiEngine: StateFlow<String> = _activeAiEngine.asStateFlow()
 
     private val _privateAreaUnlocked = MutableStateFlow(false)
     val privateAreaUnlocked: StateFlow<Boolean> = _privateAreaUnlocked.asStateFlow()
@@ -169,10 +190,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         return when (action) {
             is PendingAction.DialContact,
             is PendingAction.ComposeSms,
+            is PendingAction.OpenWhatsApp,
+            is PendingAction.ComposeEmail,
             is PendingAction.EnableAccessibility,
             is PendingAction.ClickOnScreen,
             is PendingAction.TypeOnScreen,
-            is PendingAction.ReadScreen -> true
+            is PendingAction.ReadScreen,
+            is PendingAction.StartGamePilot -> true
             is PendingAction.GlobalSystemAction ->
                 action.globalAction == GlobalControlAction.LOCK_SCREEN ||
                     action.globalAction == GlobalControlAction.POWER_DIALOG
@@ -186,8 +210,129 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         AccessibilityBridge.openAccessibilitySettings(appContext)
     }
 
+    private val _liveCameraOpen = MutableStateFlow(false)
+    val liveCameraOpen: StateFlow<Boolean> = _liveCameraOpen.asStateFlow()
+
+    private val _liveCameraState = MutableStateFlow(LiveCameraUiState())
+    val liveCameraState: StateFlow<LiveCameraUiState> = _liveCameraState.asStateFlow()
+
+    private var liveCameraFrameProvider: (() -> android.graphics.Bitmap?)? = null
+    private var liveCameraJob: Job? = null
+    private val liveCameraTurns = ArrayDeque<Pair<String, String>>()
+
+    fun registerLiveCameraFrameProvider(provider: (() -> android.graphics.Bitmap?)?) {
+        liveCameraFrameProvider = provider
+    }
+
+    fun openLiveCamera() {
+        ttsManager.stop()
+        speechManager.stopListening()
+        if (WakeWordBridge.isServiceRunning.value) {
+            WakeWordService.stop(appContext)
+        }
+        _liveCameraState.value = LiveCameraUiState()
+        _liveCameraOpen.value = true
+    }
+
+    fun closeLiveCamera() {
+        liveCameraJob?.cancel()
+        liveCameraJob = null
+        speechManager.stopListening()
+        ttsManager.stop()
+        _liveCameraOpen.value = false
+        resumeWakeServiceIfEnabled()
+    }
+
+    fun startLiveCameraVoiceTurn() {
+        ttsManager.stop()
+        speechManager.startListening()
+    }
+
+    fun analyzeCameraFrame(
+        frame: android.graphics.Bitmap,
+        userPrompt: String,
+        isAutoWatch: Boolean = false
+    ) {
+        liveCameraJob?.cancel()
+        _liveCameraState.value = _liveCameraState.value.copy(
+            isAnalyzing = true,
+            streamingText = "",
+            lastUserPrompt = if (isAutoWatch) "Mod Auto Live" else userPrompt,
+            error = null
+        )
+        val s = settings.value
+        liveCameraJob = viewModelScope.launch {
+            try {
+                var finalReply = ""
+                var finalEngine = ""
+                LiveCameraVisionClient.analyzeFrameStream(
+                    frame = frame,
+                    userPrompt = userPrompt,
+                    recentTurns = liveCameraTurns.toList(),
+                    userName = s.userName,
+                    fallbackConfig = FallbackAiConfig(
+                        enabled = s.fallbackAiEnabled,
+                        provider = s.fallbackProvider,
+                        customEndpoint = s.fallbackEndpoint,
+                        modelName = s.fallbackModel,
+                        apiKey = s.fallbackApiKey
+                    )
+                ).collect { ev ->
+                    when (ev) {
+                        is LiveVisionEvent.Partial -> {
+                            _liveCameraState.value = _liveCameraState.value.copy(
+                                isAnalyzing = true,
+                                streamingText = ev.textSoFar,
+                                engineLabel = ev.engineLabel,
+                                error = null
+                            )
+                        }
+                        is LiveVisionEvent.Completed -> {
+                            finalReply = ev.finalText
+                            finalEngine = ev.engineLabel
+                        }
+                    }
+                }
+                if (finalReply.isNotBlank()) {
+                    _activeAiEngine.value = finalEngine
+                    _liveCameraState.value = _liveCameraState.value.copy(
+                        isAnalyzing = false,
+                        streamingText = finalReply,
+                        engineLabel = finalEngine,
+                        error = null
+                    )
+                    if (!isAutoWatch) {
+                        if (liveCameraTurns.size >= 6) liveCameraTurns.removeFirst()
+                        liveCameraTurns.addLast(userPrompt to finalReply)
+                        localRepo.addMessage("user", "[Cameră Live] $userPrompt", isVoice = false)
+                        localRepo.addMessage("model", finalReply, isVoice = false)
+                    }
+                    if (s.ttsEnabled) {
+                        lastTurnWasVoice = !isAutoWatch
+                        ttsManager.speak(finalReply)
+                    }
+                } else {
+                    _liveCameraState.value = _liveCameraState.value.copy(
+                        isAnalyzing = false,
+                        error = "Nu am obținut niciun răspuns pentru imagine."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Eroare analiză cameră live", e)
+                _liveCameraState.value = _liveCameraState.value.copy(
+                    isAnalyzing = false,
+                    error = JarvisAiRepository.mapErrorToRomanian(e)
+                )
+            } finally {
+                if (!frame.isRecycled) frame.recycle()
+            }
+        }
+    }
+
     private val ttsManager = RomanianTtsManager(appContext) {
-        if (lastTurnWasVoice && settings.value.continuousVoice) {
+        if (lastTurnWasVoice && settings.value.continuousVoice && !_liveCameraOpen.value) {
             viewModelScope.launch(Dispatchers.Main) {
                 speechManager.startListening()
             }
@@ -197,10 +342,25 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val speechManager = RomanianSpeechManager(
         context = appContext,
         onFinalResult = { spokenText ->
-            submitUserMessage(spokenText, isVoice = true)
+            if (_liveCameraOpen.value) {
+                val frame = liveCameraFrameProvider?.invoke()
+                if (frame != null) {
+                    analyzeCameraFrame(frame = frame, userPrompt = spokenText, isAutoWatch = false)
+                } else {
+                    _liveCameraState.value = _liveCameraState.value.copy(
+                        error = "Camera nu a putut captura cadrul. Încearcă din nou."
+                    )
+                }
+            } else {
+                submitUserMessage(spokenText, isVoice = true)
+            }
         },
         onErrorMessage = { errorMsg ->
-            _statusBanner.value = errorMsg
+            if (_liveCameraOpen.value) {
+                _liveCameraState.value = _liveCameraState.value.copy(error = errorMsg)
+            } else {
+                _statusBanner.value = errorMsg
+            }
         }
     )
 
@@ -223,6 +383,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 speechManager.startListening()
             }
         }
+        viewModelScope.launch {
+            WakeWordBridge.lastError.collect { err ->
+                if (!err.isNullOrBlank()) {
+                    _statusBanner.value = err
+                }
+            }
+        }
         refreshNetworkStatus()
         refreshContactsIfPermitted()
         refreshInstalledApps()
@@ -238,6 +405,35 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun queueOpenAppConfirmation(app: ResolvedApp) {
         _pendingAction.value = PendingAction.OpenApp(app)
+    }
+
+    fun queueGamePilotForApp(app: ResolvedApp) {
+        if (AccessibilityBridge.getService() == null) {
+            _pendingAction.value = PendingAction.EnableAccessibility("Pilot Jocuri AI (${app.label})")
+        } else {
+            _pendingAction.value = PendingAction.StartGamePilot(app = app, gameLabel = app.label)
+        }
+    }
+
+    fun queueGamePilotCurrentScreen() {
+        if (AccessibilityBridge.getService() == null) {
+            _pendingAction.value = PendingAction.EnableAccessibility("Pilot Jocuri AI")
+        } else {
+            _pendingAction.value = PendingAction.StartGamePilot(app = null, gameLabel = "Jocul activ")
+        }
+    }
+
+    fun toggleGamePilotPause() {
+        GamePilotController.togglePause()
+    }
+
+    fun stopGamePilot() {
+        GamePilotController.stop(
+            reason = "Pilotul de jocuri AI a fost oprit la cererea ta.",
+            onLogEvent = { msg ->
+                viewModelScope.launch { localRepo.addMessage("system", msg) }
+            }
+        )
     }
 
     fun onInputTextChange(text: String) {
@@ -324,14 +520,55 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 val now = Date()
                 val timeStr = SimpleDateFormat("HH:mm", Locale.forLanguageTag("ro-RO")).format(now)
                 val dateStr = SimpleDateFormat("EEEE, d MMMM yyyy", Locale.forLanguageTag("ro-RO")).format(now)
-                val reply = "Este ora $timeStr, $dateStr."
+                _activeAiEngine.value = "Local"
+                finishAssistantReply("Este ora $timeStr, $dateStr.", isVoice)
+                return@launch
+            }
+
+            // 1b. Utilitare locale instant (100% offline, fără AI!)
+            if ("cata baterie" in norm || "stare telefon" in norm || "status telefon" in norm || "cat spatiu" in norm || "cat ram" in norm || "baterie" == norm) {
+                _activeAiEngine.value = "Local"
+                finishAssistantReply(LocalUtilities.readPhoneStatusReport(appContext), isVoice)
+                return@launch
+            }
+            if ("genereaza parola" in norm || "genereaza o parola" in norm || "parola sigura" in norm || norm == "o parola") {
+                val len = Regex("(\\d{1,2})").find(norm)?.groupValues?.get(1)?.toIntOrNull() ?: 16
+                val pwd = LocalUtilities.generateSecurePassword(len)
+                _activeAiEngine.value = "Local"
+                finishAssistantReply("Parolă sigură generată (${len.coerceIn(8, 32)} caractere):\n$pwd", isVoice)
+                return@launch
+            }
+            if ("da cu banul" in norm || "arunca banul" in norm || "cap sau pajura" in norm) {
+                _activeAiEngine.value = "Local"
+                finishAssistantReply(LocalUtilities.flipCoin(), isVoice)
+                return@launch
+            }
+            if ("arunca zarul" in norm || "da cu zarul" in norm) {
+                val sides = Regex("(\\d{1,3})\\s*fete").find(norm)?.groupValues?.get(1)?.toIntOrNull() ?: 6
+                _activeAiEngine.value = "Local"
+                finishAssistantReply(LocalUtilities.rollDice(sides), isVoice)
+                return@launch
+            }
+            if ("numar aleatoriu" in norm || "alege un numar" in norm) {
+                val nums = Regex("\\d+").findAll(norm).mapNotNull { it.value.toIntOrNull() }.toList()
+                val reply = if (nums.size >= 2) LocalUtilities.randomNumber(nums[0], nums[1])
+                else if (nums.size == 1) LocalUtilities.randomNumber(1, nums[0])
+                else LocalUtilities.randomNumber(1, 100)
+                _activeAiEngine.value = "Local"
                 finishAssistantReply(reply, isVoice)
+                return@launch
+            }
+            val unitResult = LocalUtilities.tryConvertUnits(text)
+            if (unitResult != null) {
+                _activeAiEngine.value = "Local"
+                finishAssistantReply(unitResult, isVoice)
                 return@launch
             }
 
             // 2. Verificăm calcul matematic sigur local (funcționează și offline!)
             val mathResult = RomanianTextUtils.tryEvaluateMath(text)
             if (mathResult != null) {
+                _activeAiEngine.value = "Local"
                 val reply = "Rezultatul calculului este $mathResult."
                 finishAssistantReply(reply, isVoice)
                 return@launch
@@ -340,18 +577,38 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             // 3. Verificăm comenzi directe clare pe telefon
             val localCmd = CommandParser.parseLocalCommand(text)
             if (localCmd != null) {
+                _activeAiEngine.value = "Local"
                 val actionMsg = preparePendingActionFromCommand(localCmd)
                 finishAssistantReply(actionMsg, isVoice)
                 return@launch
             }
 
-            // 4. Trimitem conversația către Google Gemini prin Firebase AI Logic
+            // 3b. Căutare directă Wikipedia RO (fără limită Gemini)
+            if (norm.startsWith("wikipedia ") || norm.startsWith("cauta pe wikipedia ")) {
+                _aiTurnState.value = AiTurnState.Thinking
+                val wikiRes = FallbackAiClient.queryWikipediaRomanian(text)
+                wikiRes.fold(
+                    onSuccess = { result ->
+                        _activeAiEngine.value = result.engineLabel
+                        _connectionStatus.value = AiConnectionStatus.CONNECTED
+                        finishAssistantReply(result.text, isVoice)
+                    },
+                    onFailure = { err ->
+                        val msg = err.localizedMessage ?: "Nu am găsit rezultate pe Wikipedia RO."
+                        _aiTurnState.value = AiTurnState.Error(msg)
+                        localRepo.addMessage(role = "system", text = msg, isVoice = false)
+                    }
+                )
+                return@launch
+            }
+
+            // 4. Trimitem conversația către Google Gemini (cu failover automat la model non-Gemini!)
             _aiTurnState.value = AiTurnState.Thinking
+            val history = localRepo.getRecentMessages(limit = 20)
+                .dropLast(1) // excludem mesajul tocmai inserat
+            val currentSettings = settings.value
+            val holidayGreeting = SeasonalHolidayManager.resolve(currentSettings.holidayMode).greetingRo
             try {
-                val history = localRepo.getRecentMessages(limit = 20)
-                    .dropLast(1) // excludem mesajul tocmai inserat
-                val currentSettings = settings.value
-                val holidayGreeting = SeasonalHolidayManager.resolve(currentSettings.holidayMode).greetingRo
                 aiRepo.sendMessageStream(
                     userMessage = text,
                     historyEntities = history,
@@ -366,6 +623,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         is AiStreamEvent.Completed -> {
                             _connectionStatus.value = AiConnectionStatus.CONNECTED
+                            _activeAiEngine.value = "Gemini"
                             val cmd = event.suggestedCommandJson?.let { CommandParser.parseFromJson(it) }
                             val extraNote = if (cmd != null) {
                                 "\n" + preparePendingActionFromCommand(cmd)
@@ -377,7 +635,43 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Eroare răspuns Gemini", e)
+                Log.e(TAG, "Eroare răspuns Gemini; încerc fallback non-Gemini", e)
+                if (currentSettings.fallbackAiEnabled && aiRepo.isNetworkAvailable()) {
+                    val sysPrompt = aiRepo.buildSystemInstructionText(
+                        holidayGreeting = holidayGreeting,
+                        liveInternetEnabled = currentSettings.liveInternetEnabled,
+                        detailedAnswersEnabled = currentSettings.detailedAnswersEnabled
+                    )
+                    val userScopedMsg = if (currentSettings.userName.isNotBlank() && history.isEmpty()) {
+                        "(Numele utilizatorului este ${currentSettings.userName}.) $text"
+                    } else text
+                    val fbResult = FallbackAiClient.generateReply(
+                        userMessage = userScopedMsg,
+                        history = history,
+                        systemPrompt = sysPrompt,
+                        config = FallbackAiConfig(
+                            enabled = true,
+                            provider = currentSettings.fallbackProvider,
+                            customEndpoint = currentSettings.fallbackEndpoint,
+                            modelName = currentSettings.fallbackModel,
+                            apiKey = currentSettings.fallbackApiKey
+                        )
+                    )
+                    val succeeded = fbResult.getOrNull()
+                    if (succeeded != null) {
+                        _connectionStatus.value = AiConnectionStatus.CONNECTED
+                        _activeAiEngine.value = succeeded.engineLabel
+                        val (cleanRaw, cmdJson) = aiRepo.extractCommand(succeeded.text)
+                        val cmd = cmdJson?.let { CommandParser.parseFromJson(it) }
+                        val extraNote = if (cmd != null) "\n" + preparePendingActionFromCommand(cmd) else ""
+                        val notice = "\n\n(Răspuns prin ${succeeded.engineLabel} — rezervă automată non-Gemini)"
+                        finishAssistantReply(cleanRaw.ifBlank { succeeded.text } + extraNote + notice, isVoice)
+                        return@launch
+                    } else {
+                        Log.e(TAG, "Fallback non-Gemini a eșuat", fbResult.exceptionOrNull())
+                    }
+                }
+
                 val friendlyError = JarvisAiRepository.mapErrorToRomanian(e)
                 _connectionStatus.value = if (!aiRepo.isNetworkAvailable()) {
                     AiConnectionStatus.OFFLINE
@@ -561,6 +855,77 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     _pendingAction.value = PendingAction.ReadScreen
                     "Confirmă mai jos pentru a citi textul vizibil pe ecran."
+                }
+            }
+            "SET_TIMER" -> {
+                val secs = cmd.target.toIntOrNull()?.coerceAtLeast(1) ?: 300
+                _pendingAction.value = PendingAction.SetTimer(secs, cmd.body)
+                "Am pregătit timerul. Confirmă mai jos pentru a-l porni."
+            }
+            "SET_ALARM" -> {
+                val parts = cmd.target.replace('.', ':').split(':')
+                val hour = (parts.getOrNull(0)?.trim()?.toIntOrNull() ?: 8).coerceIn(0, 23)
+                val minute = (parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 0).coerceIn(0, 59)
+                _pendingAction.value = PendingAction.SetAlarm(hour, minute, cmd.body)
+                String.format(Locale.US, "Am pregătit alarma pentru %02d:%02d. Confirmă mai jos.", hour, minute)
+            }
+            "ADD_CALENDAR" -> {
+                val mins = if (cmd.timeMinutes > 0) cmd.timeMinutes else 60
+                val beginMillis = System.currentTimeMillis() + mins * 60_000L
+                val friendly = SimpleDateFormat("HH:mm, d MMM", Locale.forLanguageTag("ro-RO"))
+                    .format(Date(beginMillis))
+                _pendingAction.value = PendingAction.AddCalendarEvent(
+                    eventTitle = cmd.target.ifBlank { "Eveniment JARVIS" },
+                    beginMillis = beginMillis,
+                    friendlyWhen = friendly
+                )
+                "Am pregătit evenimentul pentru $friendly. Confirmă mai jos."
+            }
+            "OPEN_MAPS" -> {
+                _pendingAction.value = PendingAction.OpenMaps(cmd.target)
+                "Am pregătit navigarea/căutarea pe hartă pentru „${cmd.target}”. Confirmă mai jos."
+            }
+            "YOUTUBE_SEARCH" -> {
+                _pendingAction.value = PendingAction.SearchYouTube(cmd.target)
+                "Am pregătit căutarea pe YouTube pentru „${cmd.target}”. Confirmă mai jos."
+            }
+            "OPEN_WHATSAPP" -> {
+                _pendingAction.value = PendingAction.OpenWhatsApp(cmd.target, cmd.body)
+                "Am pregătit mesajul WhatsApp. Confirmă mai jos."
+            }
+            "COMPOSE_EMAIL" -> {
+                _pendingAction.value = PendingAction.ComposeEmail(cmd.target, "Mesaj de la JARVIS", cmd.body)
+                "Am pregătit emailul către ${cmd.target.ifBlank { "destinatar" }}. Confirmă mai jos."
+            }
+            "SHARE_TEXT" -> {
+                _pendingAction.value = PendingAction.ShareText(cmd.target)
+                "Am pregătit textul pentru distribuire. Confirmă mai jos."
+            }
+            "STOP_GAME_PILOT" -> {
+                GamePilotController.stop("Pilotul de jocuri AI a fost oprit.")
+                "Am oprit Pilotul de Jocuri AI."
+            }
+            "OPEN_LIVE_CAMERA" -> {
+                openLiveCamera()
+                "Deschid modul Cameră Live…"
+            }
+            "PLAY_GAME" -> {
+                if (AccessibilityBridge.getService() == null) {
+                    _pendingAction.value = PendingAction.EnableAccessibility("Pilot Jocuri AI")
+                    "Pentru ca AI-ul să joace jocuri pe ecran, activează mai întâi serviciul JARVIS Accessibility din Setări."
+                } else if (cmd.target.isBlank()) {
+                    _pendingAction.value = PendingAction.StartGamePilot(app = null, gameLabel = "Jocul activ", goal = cmd.body)
+                    "Confirmă mai jos și treci imediat pe joc — preiau ecranul în 3 secunde!"
+                } else {
+                    val found = withContext(Dispatchers.IO) {
+                        PhoneActions.findInstalledApp(appContext, cmd.target)
+                    }
+                    if (found != null) {
+                        _pendingAction.value = PendingAction.StartGamePilot(app = found, gameLabel = found.label, goal = cmd.body)
+                        "Am găsit „${found.label}”. Confirmă mai jos pentru a porni Pilotul AI cu viziune."
+                    } else {
+                        "Nu am găsit jocul „${cmd.target}” instalat pe telefon. Apasă „Joacă un joc” ca să îl alegi din listă."
+                    }
                 }
             }
             else -> "Nu am recunoscut încă această comandă de sistem."
@@ -753,6 +1118,79 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     AccessibilityBridge.openAccessibilitySettings(appContext)
                     "Am deschis Setările de Accesibilitate. Găsește „Aplicații instalate → JARVIS” și activează comutatorul."
                 }
+                is PendingAction.SetTimer -> {
+                    PhoneActions.setTimer(appContext, action.durationSeconds, action.label).fold(
+                        onSuccess = { "Am deschis aplicația Ceas cu timerul pregătit." },
+                        onFailure = { "Nu am putut seta timerul: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.SetAlarm -> {
+                    PhoneActions.setAlarm(appContext, action.hour, action.minute, action.label).fold(
+                        onSuccess = { String.format(Locale.US, "Am pregătit alarma la %02d:%02d.", action.hour, action.minute) },
+                        onFailure = { "Nu am putut seta alarma: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.AddCalendarEvent -> {
+                    PhoneActions.addCalendarEvent(appContext, action.eventTitle, action.beginMillis).fold(
+                        onSuccess = { "Am deschis Calendarul pentru „${action.eventTitle}”." },
+                        onFailure = { "Nu am putut deschide Calendarul: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.OpenMaps -> {
+                    PhoneActions.openMapsSearch(appContext, action.query).fold(
+                        onSuccess = { "Am deschis harta pentru „${action.query}”." },
+                        onFailure = { "Nu am putut deschide harta: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.SearchYouTube -> {
+                    PhoneActions.searchYouTube(appContext, action.query).fold(
+                        onSuccess = { "Am deschis căutarea YouTube pentru „${action.query}”." },
+                        onFailure = { "Nu am putut deschide YouTube: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.OpenWhatsApp -> {
+                    PhoneActions.openWhatsAppMessage(appContext, action.targetPhone, action.messageBody).fold(
+                        onSuccess = { "Am deschis WhatsApp cu mesajul pregătit." },
+                        onFailure = { "Nu am putut deschide WhatsApp: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.ComposeEmail -> {
+                    PhoneActions.openEmailComposer(appContext, action.recipient, action.subject, action.body).fold(
+                        onSuccess = { "Am deschis aplicația de email." },
+                        onFailure = { "Nu am putut deschide aplicația de email: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.ShareText -> {
+                    PhoneActions.shareText(appContext, action.textToShare).fold(
+                        onSuccess = { "Am deschis meniul de distribuire." },
+                        onFailure = { "Nu am putut distribui textul: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.StartGamePilot -> {
+                    val s = settings.value
+                    val res = GamePilotController.start(
+                        context = appContext,
+                        targetApp = action.app,
+                        gameLabel = action.gameLabel,
+                        goal = action.goal,
+                        fallbackConfigProvider = {
+                            FallbackAiConfig(
+                                enabled = s.fallbackAiEnabled,
+                                provider = s.fallbackProvider,
+                                customEndpoint = s.fallbackEndpoint,
+                                modelName = s.fallbackModel,
+                                apiKey = s.fallbackApiKey
+                            )
+                        },
+                        onLogEvent = { msg ->
+                            viewModelScope.launch { localRepo.addMessage("system", msg) }
+                        }
+                    )
+                    res.fold(
+                        onSuccess = { it },
+                        onFailure = { it.localizedMessage ?: "Nu am putut porni Pilotul de Jocuri AI." }
+                    )
+                }
                 else -> "Acțiune procesată."
             }
             localRepo.addMessage("system", resultMsg)
@@ -901,6 +1339,58 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         settingsRepo.setDismissedHolidayKey("")
     }
 
+    fun setFallbackAiEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setFallbackAiEnabled(enabled)
+    }
+
+    fun setFallbackProvider(provider: FallbackProvider) = viewModelScope.launch {
+        settingsRepo.setFallbackProvider(provider)
+    }
+
+    fun setFallbackEndpoint(endpoint: String) = viewModelScope.launch {
+        settingsRepo.setFallbackEndpoint(endpoint)
+    }
+
+    fun setFallbackModel(model: String) = viewModelScope.launch {
+        settingsRepo.setFallbackModel(model)
+    }
+
+    fun setFallbackApiKey(apiKey: String) = viewModelScope.launch {
+        settingsRepo.setFallbackApiKey(apiKey)
+    }
+
+    fun testFallbackAiConnection() {
+        viewModelScope.launch {
+            val s = settings.value
+            if (!aiRepo.isNetworkAvailable()) {
+                _statusBanner.value = "Nu există internet pentru testarea modelului de rezervă."
+                return@launch
+            }
+            _statusBanner.value = "Se testează modelul non-Gemini (${s.fallbackProvider.labelRo.substringBefore(" (")})…"
+            val res = FallbackAiClient.generateReply(
+                userMessage = "Răspunde scurt într-o singură propoziție în română: confirmă că ești activ.",
+                history = emptyList(),
+                systemPrompt = "Ești JARVIS. Răspunde strict în limba română, foarte scurt.",
+                config = FallbackAiConfig(
+                    enabled = true,
+                    provider = s.fallbackProvider,
+                    customEndpoint = s.fallbackEndpoint,
+                    modelName = s.fallbackModel,
+                    apiKey = s.fallbackApiKey
+                )
+            )
+            res.fold(
+                onSuccess = {
+                    _activeAiEngine.value = it.engineLabel
+                    _statusBanner.value = "Fallback activ (${it.engineLabel}): ${it.text.take(90)}"
+                },
+                onFailure = { err ->
+                    _statusBanner.value = "Fallback indisponibil: ${err.localizedMessage ?: "eroare de rețea"}"
+                }
+            )
+        }
+    }
+
     fun dismissHolidayBanner(holidayKey: String) = viewModelScope.launch {
         settingsRepo.setDismissedHolidayKey(holidayKey)
     }
@@ -916,6 +1406,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (!enabled) {
             settingsRepo.setBackgroundListening(false)
             WakeWordService.stop(appContext)
+            WakeWordBridge.clearError()
         } else {
             WakeWordBridge.saveKeywordsFile(appContext, settings.value.wakeWordPhrase)
             refreshSherpaStatus()
@@ -936,17 +1427,26 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             _statusBanner.value = "Acordă mai întâi permisiunea de microfon pentru ascultarea wake-word."
             return@launch
         }
-        settingsRepo.setBackgroundListening(enabled)
         if (enabled) {
-            settingsRepo.setWakeWordEnabled(true)
-            WakeWordService.start(appContext, settings.value.wakeWordPhrase)
-            _statusBanner.value = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                "Ascultare pornită pentru „${settings.value.wakeWordPhrase}”. O notificare vizibilă va rămâne activă."
+            WakeWordBridge.clearError()
+            val startRes = WakeWordService.start(appContext, settings.value.wakeWordPhrase)
+            if (startRes.isSuccess) {
+                settingsRepo.setBackgroundListening(true)
+                settingsRepo.setWakeWordEnabled(true)
+                _statusBanner.value = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    "Ascultare pornită pentru „${settings.value.wakeWordPhrase}”. O notificare vizibilă va rămâne activă."
+                } else {
+                    "Ascultare în fundal pornită pentru „${settings.value.wakeWordPhrase}”."
+                }
             } else {
-                "Ascultare în fundal pornită pentru „${settings.value.wakeWordPhrase}”."
+                settingsRepo.setBackgroundListening(false)
+                _statusBanner.value = startRes.exceptionOrNull()?.localizedMessage
+                    ?: "Nu s-a putut porni ascultarea în fundal."
             }
         } else {
+            settingsRepo.setBackgroundListening(false)
             WakeWordService.stop(appContext)
+            WakeWordBridge.clearError()
             _statusBanner.value = "Ascultarea în fundal a fost oprită."
         }
     }

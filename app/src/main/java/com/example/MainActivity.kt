@@ -56,6 +56,7 @@ import com.example.ui.JarvisViewModel
 import com.example.ui.components.JarvisHudBackground
 import com.example.ui.screens.AssistantScreen
 import com.example.ui.screens.ContactsScreen
+import com.example.ui.screens.LiveCameraScreen
 import com.example.ui.screens.NotesRemindersScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.JarvisTheme
@@ -127,6 +128,7 @@ private fun JarvisAppRoot(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: JarvisDestination.ASSISTANT.route
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val liveCameraOpen by viewModel.liveCameraOpen.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val colors = JarvisTokens.colors
 
@@ -262,6 +264,14 @@ private fun JarvisAppRoot(
                         }
                     }
                 }
+            }
+
+            if (liveCameraOpen) {
+                LiveCameraScreen(
+                    viewModel = viewModel,
+                    onClose = { viewModel.closeLiveCamera() },
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
     }

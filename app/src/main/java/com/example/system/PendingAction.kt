@@ -161,6 +161,105 @@ sealed class PendingAction(val id: String = UUID.randomUUID().toString()) {
         override val description: String =
             "Pentru „$requestedActionLabel”, activează serviciul JARVIS în Setări → Accesibilitate → Aplicații instalate → JARVIS. Parolele nu sunt citite și nu sunt salvate."
     }
+
+    data class SetTimer(
+        val durationSeconds: Int,
+        val label: String
+    ) : PendingAction() {
+        override val title: String = "Pornește cronometru / timer"
+        override val description: String =
+            "Timer de ${formatDurationRo(durationSeconds)}" + if (label.isNotBlank()) " — „$label”" else ""
+    }
+
+    data class SetAlarm(
+        val hour: Int,
+        val minute: Int,
+        val label: String
+    ) : PendingAction() {
+        override val title: String = "Setează alarmă"
+        override val description: String =
+            String.format(java.util.Locale.US, "Alarmă la %02d:%02d", hour, minute) +
+                if (label.isNotBlank()) " — „$label”" else ""
+    }
+
+    data class AddCalendarEvent(
+        val eventTitle: String,
+        val beginMillis: Long,
+        val friendlyWhen: String
+    ) : PendingAction() {
+        override val title: String = "Adaugă în calendar"
+        override val description: String = "Eveniment „$eventTitle” — $friendlyWhen"
+    }
+
+    data class OpenMaps(
+        val query: String
+    ) : PendingAction() {
+        override val title: String = "Caută / navighează pe hartă"
+        override val description: String = "Deschid Google Maps / Waze pentru „$query”."
+    }
+
+    data class SearchYouTube(
+        val query: String
+    ) : PendingAction() {
+        override val title: String = "Caută pe YouTube"
+        override val description: String = "Deschid căutarea YouTube pentru „$query”."
+    }
+
+    data class OpenWhatsApp(
+        val targetPhone: String,
+        val messageBody: String
+    ) : PendingAction() {
+        override val title: String = "Deschide mesaj WhatsApp"
+        override val description: String =
+            if (targetPhone.isNotBlank()) "Către $targetPhone: „$messageBody”"
+            else "Pregătesc mesajul WhatsApp: „$messageBody”"
+    }
+
+    data class ComposeEmail(
+        val recipient: String,
+        val subject: String,
+        val body: String
+    ) : PendingAction() {
+        override val title: String = "Compune email"
+        override val description: String =
+            buildString {
+                if (recipient.isNotBlank()) append("Către: $recipient\n")
+                if (subject.isNotBlank()) append("Subiect: $subject\n")
+                if (body.isNotBlank()) append(body)
+            }.ifBlank { "Deschid aplicația de email." }
+    }
+
+    data class ShareText(
+        val textToShare: String
+    ) : PendingAction() {
+        override val title: String = "Distribuie text"
+        override val description: String = "Deschid meniul de distribuire pentru „${textToShare.take(80)}”."
+    }
+
+    data class StartGamePilot(
+        val app: ResolvedApp?,
+        val gameLabel: String,
+        val goal: String = ""
+    ) : PendingAction() {
+        override val title: String = if (app != null) "Pilot AI: $gameLabel" else "Pilot AI pe ecranul activ"
+        override val description: String =
+            if (app != null) {
+                "JARVIS va deschide „$gameLabel”, va analiza capturile de ecran prin AI și va face atingeri/glisări automate. Vei avea mereu butonul STOP sus. Plățile, Google Play și parolele sunt blocate automat."
+            } else {
+                "JARVIS va prelua controlul ecranului după 3 secunde, va analiza jocul cu AI și va apăsa/glisa automat. Treci pe joc imediat după confirmare. Poți opri oricând din bara STOP de sus."
+            }
+    }
+}
+
+private fun formatDurationRo(seconds: Int): String {
+    val h = seconds / 3600
+    val m = (seconds % 3600) / 60
+    val s = seconds % 60
+    return buildList {
+        if (h > 0) add("$h h")
+        if (m > 0) add("$m min")
+        if (s > 0 || isEmpty()) add("$s sec")
+    }.joinToString(" ")
 }
 
 enum class ContactActionPurpose {
@@ -299,7 +398,32 @@ object CommandParser {
 
             norm in listOf("citeste ecranul", "ce este pe ecran", "ce e pe ecran", "ce scrie pe ecran", "arata ce e pe ecran") ->
                 return ParsedCommand("READ_SCREEN", "")
+
+            norm in listOf(
+                "opreste jocul", "stop joc", "stop pilot", "opreste pilotul", "opreste pilot",
+                "opreste ai-ul din joc", "gata jocul", "nu mai juca", "inchide pilotul"
+            ) -> return ParsedCommand("STOP_GAME_PILOT", "")
+
+            norm in listOf(
+                "camera live", "deschide camera live", "porneste camera live", "mod live",
+                "modul live", "vezi cu camera", "uita-te cu camera", "uita-te la asta",
+                "ce vezi", "arata la camera", "gemini live", "jarvis live"
+            ) -> return ParsedCommand("OPEN_LIVE_CAMERA", "")
+
+            norm in listOf(
+                "joaca ecranul", "joaca ecranul curent", "joaca acest joc", "preia jocul",
+                "joaca jocul activ", "joaca singur", "porneste pilotul de jocuri", "joaca in locul meu"
+            ) -> return ParsedCommand("PLAY_GAME", "")
         }
+
+        Regex("^(?:joaca-mi|joaca|preia\\s+jocul|porneste\\s+pilot(?:ul)?\\s+(?:pentru|pe))\\s+(?:jocul\\s+|aplicatia\\s+)?(.+)$")
+            .find(norm)?.let { m ->
+                val gameNameNorm = m.groupValues[1].trim()
+                if (gameNameNorm.isNotBlank() && gameNameNorm !in listOf("un joc", "joc", "ceva")) {
+                    val gameName = safeSuffixAfter(text, m.range.last, gameNameNorm)
+                    return ParsedCommand("PLAY_GAME", gameName)
+                }
+            }
 
         Regex("^(?:scrie\\s+textul|scrie\\s+aici|scrie\\s+pe\\s+ecran|tasteaza|introdu\\s+textul)\\s*[:\\-]?\\s+(.+)$")
             .find(norm)?.let { m ->
@@ -340,7 +464,74 @@ object CommandParser {
             }
         }
 
-        // 6. Căutare pe Google
+        // 6. Căutare pe YouTube
+        Regex("^(?:cauta\\s+pe\\s+youtube|pune\\s+pe\\s+youtube|youtube)\\s+(.+)$")
+            .find(norm)?.let { m ->
+                val q = safeSuffixAfter(text, m.range.last, m.groupValues[1].trim())
+                if (q.isNotBlank()) return ParsedCommand("YOUTUBE_SEARCH", q)
+            }
+
+        // 6b. Hartă / Navigație
+        Regex("^(?:navigheaza\\s+(?:la|catre|spre)|arata\\s+pe\\s+harta|cauta\\s+pe\\s+harta|drum(?:ul)?\\s+spre|unde\\s+este)\\s+(.+)$")
+            .find(norm)?.let { m ->
+                val q = safeSuffixAfter(text, m.range.last, m.groupValues[1].trim())
+                if (q.isNotBlank()) return ParsedCommand("OPEN_MAPS", q)
+            }
+
+        // 6c. Timer / Cronometru: "pune timer 5 minute", "cronometru 30 secunde"
+        Regex("^(?:pune\\s+(?:un\\s+)?(?:timer|cronometru)|timer|cronometru)\\s+(?:de\\s+)?(\\d+)\\s*(secunde|secunda|sec|s|minute|minut|min|m|ore|ora|h)?(?:\\s+(.+))?$")
+            .find(norm)?.let { m ->
+                val amount = m.groupValues[1].toIntOrNull() ?: 1
+                val unit = m.groupValues[2].lowercase()
+                val label = m.groupValues[3].trim()
+                val seconds = when {
+                    unit.startsWith("h") || unit.startsWith("or") -> amount * 3600
+                    unit.startsWith("s") -> amount
+                    else -> amount * 60
+                }
+                return ParsedCommand("SET_TIMER", seconds.toString(), label)
+            }
+
+        // 6d. Alarmă: "pune alarmă la 7:30", "trezește-mă la 8"
+        Regex("^(?:pune\\s+(?:o\\s+)?alarma|seteaza\\s+(?:o\\s+)?alarma|alarma|trezeste-ma)\\s+la\\s+(\\d{1,2})(?:[:.](\\d{2}))?(?:\\s+(.+))?$")
+            .find(norm)?.let { m ->
+                val hour = (m.groupValues[1].toIntOrNull() ?: 8).coerceIn(0, 23)
+                val minute = (m.groupValues[2].toIntOrNull() ?: 0).coerceIn(0, 59)
+                val label = m.groupValues[3].trim()
+                return ParsedCommand("SET_ALARM", String.format(java.util.Locale.US, "%02d:%02d", hour, minute), label)
+            }
+
+        // 6e. Calendar: "adaugă în calendar ..."
+        Regex("^(?:adauga\\s+in\\s+calendar|creeaza\\s+eveniment|eveniment\\s+in\\s+calendar)\\s*[:\\-]?\\s+(.+)$")
+            .find(norm)?.let { m ->
+                val title = safeSuffixAfter(text, m.range.last, m.groupValues[1].trim())
+                if (title.isNotBlank()) return ParsedCommand("ADD_CALENDAR", title)
+            }
+
+        // 6f. WhatsApp: "trimite pe whatsapp la 07... salut" / "mesaj pe whatsapp: salut"
+        Regex("^(?:trimite\\s+(?:un\\s+)?(?:mesaj\\s+)?pe\\s+whatsapp|mesaj\\s+(?:pe\\s+)?whatsapp|whatsapp)\\s+(?:la\\s+([+0-9][0-9\\s-]{5,})\\s+)?[:\\-]?\\s*(.+)$")
+            .find(norm)?.let { m ->
+                val phone = m.groupValues[1].trim()
+                val msg = m.groupValues[2].trim()
+                if (msg.isNotBlank()) return ParsedCommand("OPEN_WHATSAPP", phone, msg)
+            }
+
+        // 6g. Email: "trimite email la test@mail.com mesaj"
+        Regex("^(?:trimite\\s+(?:un\\s+)?email|compune\\s+email|email)\\s+(?:la|catre)\\s+(\\S+@\\S+)(?:\\s+(.+))?$")
+            .find(norm)?.let { m ->
+                val to = m.groupValues[1].trim()
+                val body = m.groupValues[2].trim()
+                return ParsedCommand("COMPOSE_EMAIL", to, body)
+            }
+
+        // 6h. Distribuie text
+        Regex("^(?:distribuie|share|trimite\\s+mai\\s+departe)\\s*[:\\-]?\\s+(.+)$")
+            .find(norm)?.let { m ->
+                val content = safeSuffixAfter(text, m.range.last, m.groupValues[1].trim())
+                if (content.isNotBlank()) return ParsedCommand("SHARE_TEXT", content)
+            }
+
+        // 6i. Căutare pe Google
         Regex("^(?:cauta\\s+pe\\s+(?:google|internet|net)\\s+)(.+)$")
             .find(norm)?.let { m ->
                 val q = safeSuffixAfter(text, m.range.last, m.groupValues[1].trim())

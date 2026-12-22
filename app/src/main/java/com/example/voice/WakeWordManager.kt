@@ -55,6 +55,9 @@ object WakeWordBridge {
     private val _lastHeardPreview = MutableStateFlow("")
     val lastHeardPreview: StateFlow<String> = _lastHeardPreview.asStateFlow()
 
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
     fun setServiceRunning(running: Boolean) {
         _isServiceRunning.value = running
     }
@@ -65,6 +68,14 @@ object WakeWordBridge {
 
     fun updateHeardPreview(text: String) {
         _lastHeardPreview.value = text
+    }
+
+    fun emitError(message: String) {
+        _lastError.value = message
+    }
+
+    fun clearError() {
+        _lastError.value = null
     }
 
     fun getSherpaDirectory(context: Context): File =

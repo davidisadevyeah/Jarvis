@@ -57,11 +57,11 @@ sealed interface AiStreamEvent {
 
 class JarvisAiRepository(private val context: Context) {
 
-    private fun buildSystemInstruction(
+    fun buildSystemInstructionText(
         holidayGreeting: String,
         liveInternetEnabled: Boolean,
         detailedAnswersEnabled: Boolean
-    ): Content = content {
+    ): String {
         val internetLine = if (liveInternetEnabled) {
             "Ai acces LIVE la internet prin Google Search pentru informații actuale (știri, vreme, prețuri, scoruri sportive, date recente, fapte noi). Caută activ când întrebarea cere informații actuale sau verificabile."
         } else {
@@ -75,8 +75,7 @@ class JarvisAiRepository(private val context: Context) {
         val holidayLine = if (holidayGreeting.isNotBlank()) {
             "Context sezonier activ: $holidayGreeting — poți saluta călduros în tonul sărbătorii atunci când este natural."
         } else ""
-        text(
-            """
+        return """
             Ești JARVIS, un asistent personal inteligent, prietenos, calm și natural, inspirat din asistentul futurist din Iron Man.
             Reguli obligatorii:
             1. Răspunde EXCLUSIV în limba română naturală, cu diacritice corecte (ă, â, î, ș, ț).
@@ -93,6 +92,14 @@ class JarvisAiRepository(private val context: Context) {
                - "OPEN_SETTINGS" (target = wifi | bluetooth | sound | display | battery | apps | location | network | date | accessibility | notifications | main)
                - "OPEN_WEBSITE" (target = URL complet https://...)
                - "GOOGLE_SEARCH" (target = cuvintele de căutat pe Google în browser)
+               - "YOUTUBE_SEARCH" (target = cuvintele de căutat pe YouTube)
+               - "OPEN_MAPS" (target = locul sau adresa de navigat)
+               - "SET_TIMER" (target = durata în secunde, body = eticheta opțională)
+               - "SET_ALARM" (target = ora HH:mm, body = eticheta opțională)
+               - "ADD_CALENDAR" (target = titlul evenimentului, timeMinutes = minute de acum înainte)
+               - "OPEN_WHATSAPP" (target = număr telefon opțional, body = mesajul)
+               - "COMPOSE_EMAIL" (target = adresa email, body = textul mesajului)
+               - "SHARE_TEXT" (target = textul de distribuit)
                - "SEARCH_CONTACT" (target = numele căutat)
                - "CREATE_NOTE" (target = titlu scurt, body = conținutul notiței)
                - "CREATE_REMINDER" (target = textul mementoului, timeMinutes = minute de acum înainte, ex: 15, 60, 1440)
@@ -101,10 +108,20 @@ class JarvisAiRepository(private val context: Context) {
                - "CLICK_TEXT" (target = textul vizibil al butonului de apăsat pe ecran)
                - "TYPE_TEXT" (target = textul de introdus în câmpul activ non-parolă)
                - "READ_SCREEN" (target = "")
+               - "PLAY_GAME" (target = numele jocului instalat pe telefon sau "" pentru jocul deja deschis, body = obiectivul opțional)
+               - "STOP_GAME_PILOT" (target = "")
+               - "OPEN_LIVE_CAMERA" (target = "")
             7. Pentru întrebări generale, știri, vreme, calcule, traduceri, compunerea de mesaje (fără cerere de trimitere imediată) sau explicații despre setările telefonului, răspunde direct fără bloc <<<CMD>>>.
             $holidayLine
-            """.trimIndent()
-        )
+        """.trimIndent()
+    }
+
+    private fun buildSystemInstruction(
+        holidayGreeting: String,
+        liveInternetEnabled: Boolean,
+        detailedAnswersEnabled: Boolean
+    ): Content = content {
+        text(buildSystemInstructionText(holidayGreeting, liveInternetEnabled, detailedAnswersEnabled))
     }
 
     private fun createModel(
@@ -308,7 +325,7 @@ class JarvisAiRepository(private val context: Context) {
         return if (markerIdx >= 0) raw.substring(0, markerIdx).trim() else raw.trim()
     }
 
-    private fun extractCommand(raw: String): Pair<String, String?> {
+    fun extractCommand(raw: String): Pair<String, String?> {
         val start = raw.indexOf("<<<CMD>>>")
         if (start < 0) return raw.trim() to null
         val end = raw.indexOf("<<<END>>>", startIndex = start)

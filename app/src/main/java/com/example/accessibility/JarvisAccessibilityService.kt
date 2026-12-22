@@ -4,18 +4,33 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.view.Display
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.LinearLayout
+import android.widget.TextView
 import com.example.system.RomanianTextUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.lang.ref.WeakReference
+import kotlin.coroutines.resume
+import kotlin.math.roundToInt
 
 enum class GlobalControlAction(val labelRo: String) {
     BACK("Mergi înapoi"),
@@ -88,7 +103,14 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var overlayRoot: View? = null
+    private var overlayStatusView: TextView? = null
+    private var overlayPauseView: TextView? = null
+
     override fun onDestroy() {
+        removeGamePilotOverlay()
+        GamePilotController.stop("Serviciul Accessibility a fost oprit.")
         AccessibilityBridge.detach()
         super.onDestroy()
     }
@@ -209,6 +231,231 @@ class JarvisAccessibilityService : AccessibilityService() {
         } else {
             val joined = collected.take(24).joinToString(" • ")
             "Pe ecran văd: $joined"
+        }
+    }
+
+    fun getActivePackageName(): String =
+        runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
+
+    fun readCompactScreenHints(): String = runCatching {
+        val root = rootInActiveWindow ?: return@runCatching ""
+        val collected = LinkedHashSet<String>()
+        collectReadableText(root, collected)
+        collected.take(15).joinToString(" • ")
+    }.getOrDefault("")
+
+    fun tapNormalized(nx: Float, ny: Float, durationMs: Long = 80L): Result<Unit> = runCatching {
+        val dm = resources.displayMetrics
+        val x = (nx.coerceIn(0.02f, 0.98f) * dm.widthPixels)
+        val y = (ny.coerceIn(0.02f, 0.98f) * dm.heightPixels)
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(40L, 400L)))
+            .build()
+        if (!dispatchGesture(gesture, null, null)) {
+            throw IllegalStateException("Android a refuzat atingerea la ($nx, $ny).")
+        }
+    }
+
+    fun doubleTapNormalized(nx: Float, ny: Float): Result<Unit> = runCatching {
+        val dm = resources.displayMetrics
+        val x = (nx.coerceIn(0.02f, 0.98f) * dm.widthPixels)
+        val y = (ny.coerceIn(0.02f, 0.98f) * dm.heightPixels)
+        val path1 = Path().apply { moveTo(x, y) }
+        val path2 = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path1, 0L, 60L))
+            .addStroke(GestureDescription.StrokeDescription(path2, 130L, 60L))
+            .build()
+        if (!dispatchGesture(gesture, null, null)) {
+            throw IllegalStateException("Android a refuzat atingerea dublă.")
+        }
+    }
+
+    fun swipeNormalized(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        durationMs: Long = 260L
+    ): Result<Unit> = runCatching {
+        val dm = resources.displayMetrics
+        val sx = x1.coerceIn(0.02f, 0.98f) * dm.widthPixels
+        val sy = y1.coerceIn(0.02f, 0.98f) * dm.heightPixels
+        val ex = x2.coerceIn(0.02f, 0.98f) * dm.widthPixels
+        val ey = y2.coerceIn(0.02f, 0.98f) * dm.heightPixels
+        val path = Path().apply {
+            moveTo(sx, sy)
+            lineTo(ex, ey)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(80L, 900L)))
+            .build()
+        if (!dispatchGesture(gesture, null, null)) {
+            throw IllegalStateException("Android a refuzat glisarea.")
+        }
+    }
+
+    suspend fun captureScreenBitmap(maxDimensionPx: Int = 720): Result<Bitmap> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return Result.failure(
+                UnsupportedOperationException("Pilotul de jocuri cu captură de ecran necesită Android 11+.")
+            )
+        }
+        return suspendCancellableCoroutine { cont ->
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val result = runCatching {
+                                val hwBuffer = screenshot.hardwareBuffer
+                                val colorSpace = screenshot.colorSpace
+                                val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
+                                hwBuffer.close()
+                                if (hwBitmap == null) {
+                                    throw IllegalStateException("Nu s-a putut converti captura de ecran.")
+                                }
+                                val software = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                hwBitmap.recycle()
+                                val maxSide = maxOf(software.width, software.height)
+                                if (maxSide > maxDimensionPx) {
+                                    val scale = maxDimensionPx.toFloat() / maxSide.toFloat()
+                                    val targetW = (software.width * scale).roundToInt().coerceAtLeast(1)
+                                    val targetH = (software.height * scale).roundToInt().coerceAtLeast(1)
+                                    val scaled = Bitmap.createScaledBitmap(software, targetW, targetH, true)
+                                    software.recycle()
+                                    scaled
+                                } else {
+                                    software
+                                }
+                            }
+                            if (cont.isActive) cont.resume(result)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) {
+                                cont.resume(
+                                    Result.failure(
+                                        IllegalStateException("Eroare captură ecran (cod $errorCode). Verifică dacă ai reactivat Accessibility după update.")
+                                    )
+                                )
+                            }
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                if (cont.isActive) cont.resume(Result.failure(e))
+            }
+        }
+    }
+
+    fun updateGamePilotOverlay(
+        statusText: String,
+        isPaused: Boolean,
+        onTogglePause: () -> Unit,
+        onStop: () -> Unit
+    ) {
+        mainHandler.post {
+            runCatching {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                if (overlayRoot == null) {
+                    val density = resources.displayMetrics.density
+                    val dp = { v: Int -> (v * density).roundToInt() }
+
+                    val bg = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(24).toFloat()
+                        setColor(Color.argb(225, 8, 16, 28))
+                        setStroke(dp(1), Color.argb(200, 0, 229, 255))
+                    }
+
+                    val container = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = bg
+                        setPadding(dp(12), dp(6), dp(8), dp(6))
+                    }
+
+                    val statusTv = TextView(this).apply {
+                        setTextColor(Color.WHITE)
+                        textSize = 11.5f
+                        maxLines = 1
+                        setPadding(0, 0, dp(10), 0)
+                    }
+
+                    val pauseBg = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(16).toFloat()
+                        setColor(Color.argb(180, 0, 145, 190))
+                    }
+                    val pauseBtn = TextView(this).apply {
+                        text = if (isPaused) "▶" else "⏸"
+                        setTextColor(Color.WHITE)
+                        textSize = 13f
+                        background = pauseBg
+                        setPadding(dp(10), dp(4), dp(10), dp(4))
+                        setOnClickListener { onTogglePause() }
+                    }
+
+                    val spacer = View(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(6), dp(1))
+                    }
+
+                    val stopBg = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(16).toFloat()
+                        setColor(Color.argb(220, 220, 53, 69))
+                    }
+                    val stopBtn = TextView(this).apply {
+                        text = "STOP"
+                        setTextColor(Color.WHITE)
+                        textSize = 11f
+                        background = stopBg
+                        setPadding(dp(10), dp(5), dp(10), dp(5))
+                        setOnClickListener { onStop() }
+                    }
+
+                    container.addView(statusTv)
+                    container.addView(pauseBtn)
+                    container.addView(spacer)
+                    container.addView(stopBtn)
+
+                    val lp = WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                        y = dp(32)
+                    }
+
+                    wm.addView(container, lp)
+                    overlayRoot = container
+                    overlayStatusView = statusTv
+                    overlayPauseView = pauseBtn
+                }
+
+                overlayStatusView?.text = statusText.take(28)
+                overlayPauseView?.text = if (isPaused) "▶" else "⏸"
+            }
+        }
+    }
+
+    fun removeGamePilotOverlay() {
+        mainHandler.post {
+            runCatching {
+                val view = overlayRoot ?: return@post
+                val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                wm.removeView(view)
+            }
+            overlayRoot = null
+            overlayStatusView = null
+            overlayPauseView = null
         }
     }
 
