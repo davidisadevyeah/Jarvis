@@ -46,12 +46,20 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Verifică configurarea Firebase
+      - name: Verifică sau restaurează configurarea Firebase
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           if [ -f "app/google-services.json" ]; then
-            echo "OK: app/google-services.json este prezent în build."
+            echo "OK: app/google-services.json este prezent în repository."
+          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "Restaurez app/google-services.json din GitHub Secret..."
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "OK: app/google-services.json creat din GOOGLE_SERVICES_JSON."
           else
-            echo "ATENȚIE: app/google-services.json LIPSEȘTE din repository! Firebase NU va funcționa în APK."
+            echo "EROARE: app/google-services.json LIPSEȘTE!"
+            echo "Descarcă-l din Firebase Console (proiect: gen-lang-client-0884952960) pentru com.aistudio.jarvis.vkqrmt și fie încarcă-l în folderul app/, fie salvează conținutul în GitHub Secret numit GOOGLE_SERVICES_JSON."
+            exit 1
           fi
 
       - name: Configurează Gradle
