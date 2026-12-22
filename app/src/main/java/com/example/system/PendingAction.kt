@@ -1,5 +1,6 @@
 package com.example.system
 
+import android.view.KeyEvent
 import org.json.JSONObject
 import java.util.UUID
 
@@ -78,6 +79,14 @@ sealed class PendingAction(val id: String = UUID.randomUUID().toString()) {
         override val description: String = "Confirmă pentru a ajusta volumul media al telefonului."
     }
 
+    data class MediaControl(
+        val keyCode: Int,
+        val actionLabel: String
+    ) : PendingAction() {
+        override val title: String = actionLabel
+        override val description: String = "Confirmă pentru a trimite comanda media către playerul activ."
+    }
+
     data class CreateNote(
         val noteTitle: String,
         val noteContent: String
@@ -132,82 +141,142 @@ object CommandParser {
         }
     }
 
+    fun isPhoneNumber(raw: String): Boolean {
+        val cleaned = raw.trim()
+        val digits = cleaned.filter { it.isDigit() }
+        val allowedChars = cleaned.all { it.isDigit() || it in "+- ()./" }
+        return allowedChars && digits.length >= 4
+    }
+
+    private fun stripCommandWrappers(raw: String): String {
+        var s = raw.trim().trimEnd('.', '!', '?', ',')
+        val leadingPrefixes = listOf(
+            Regex("^(?:hei|salut|ok|hey)?[\\s,]*(?:jarvis|vasea)[\\s,:-]+", RegexOption.IGNORE_CASE),
+            Regex("^(?:te rog|vă rog|va rog)[\\s,]+", RegexOption.IGNORE_CASE),
+            Regex("^(?:poți să|poti sa|poți sa|poti să|aș vrea să|as vrea sa|vreau să|vreau sa)\\s+", RegexOption.IGNORE_CASE),
+            Regex("^(?:îmi poți|imi poti|fă-mi|fa-mi)\\s+", RegexOption.IGNORE_CASE)
+        )
+        repeat(3) {
+            for (rx in leadingPrefixes) {
+                s = rx.replaceFirst(s, "").trim()
+            }
+        }
+        s = s.replace(Regex("[\\s,]+(?:te rog|vă rog|va rog|ms|mersi)$", RegexOption.IGNORE_CASE), "")
+            .trim().trimEnd('.', '!', '?', ',')
+        return s
+    }
+
+    private fun safeSuffixAfter(original: String, matchEndInNorm: Int, matchedTargetNorm: String): String {
+        val len = matchedTargetNorm.length.coerceAtMost(original.length)
+        val candidate = if (matchEndInNorm > 0 && original.length >= len) {
+            original.takeLast(len).trim()
+        } else {
+            matchedTargetNorm.trim()
+        }
+        return candidate.trimEnd('.', '!', '?', ',')
+    }
+
     /**
-     * Detectare rapidă locală (funcționează 100% offline, chiar fără Firebase AI).
+     * Detectare rapidă locală în limba română naturală (funcționează 100% offline, fără Firebase AI).
      */
     fun parseLocalCommand(rawInput: String): ParsedCommand? {
-        val text = rawInput.trim()
+        val text = stripCommandWrappers(rawInput)
+        if (text.isBlank()) return null
         val norm = RomanianTextUtils.normalizeForSearch(text)
 
-        // Lanternă
-        if (("lanterna" in norm || "blitz" in norm || "blit" in norm)) {
-            if ("stinge" in norm || "opreste" in norm || "inchide" in norm || "off" in norm) {
+        // 1. Lanternă
+        if ("lanterna" in norm || "blitz" in norm || "blit" in norm) {
+            if ("stinge" in norm || "opreste" in norm || "inchide" in norm || "off" in norm || "dezactiveaza" in norm) {
                 return ParsedCommand("FLASHLIGHT", "OFF")
             }
-            if ("aprinde" in norm || "porneste" in norm || "deschide" in norm || "activeaza" in norm || "on" in norm) {
+            if ("aprinde" in norm || "porneste" in norm || "deschide" in norm || "activeaza" in norm || "on" in norm || norm == "lanterna") {
                 return ParsedCommand("FLASHLIGHT", "ON")
             }
         }
 
-        // Volum
-        if ("volum" in norm || norm == "mut" || norm == "silentios" || "da mai tare" in norm || "da mai incet" in norm) {
+        // 2. Control media (play/pause/next/prev — fără permisiuni)
+        when {
+            norm in listOf("pauza", "opreste muzica", "pune pauza") || "opreste muzica" in norm ->
+                return ParsedCommand("MEDIA", KeyEvent.KEYCODE_MEDIA_PAUSE.toString(), "Pauză muzică")
+            norm in listOf("reda muzica", "porneste muzica", "continua muzica", "play") || "porneste muzica" in norm ->
+                return ParsedCommand("MEDIA", KeyEvent.KEYCODE_MEDIA_PLAY.toString(), "Pornește muzica")
+            "urmatoarea melodie" in norm || "melodia urmatoare" in norm || norm == "next" ->
+                return ParsedCommand("MEDIA", KeyEvent.KEYCODE_MEDIA_NEXT.toString(), "Melodia următoare")
+            "melodia anterioara" in norm || "precedenta melodie" in norm || norm == "previous" ->
+                return ParsedCommand("MEDIA", KeyEvent.KEYCODE_MEDIA_PREVIOUS.toString(), "Melodia anterioară")
+        }
+
+        // 3. Volum
+        if ("volum" in norm || norm == "mut" || norm == "silentios" || "da mai tare" in norm || "da mai incet" in norm || "fara sunet" in norm || "opreste sunetul" in norm) {
             return when {
-                "mut" in norm || "silentios" in norm || "opreste sunetul" in norm ->
+                "mut" in norm || "silentios" in norm || "opreste sunetul" in norm || "fara sunet" in norm ->
                     ParsedCommand("VOLUME", "MUTE")
-                "jos" in norm || "incet" in norm || "scade" in norm || "micsoreaza" in norm ->
+                "jos" in norm || "incet" in norm || "scade" in norm || "micsoreaza" in norm || "minim" in norm ->
                     ParsedCommand("VOLUME", "DOWN")
                 else -> ParsedCommand("VOLUME", "UP")
             }
         }
 
-        // Căutare pe Google
+        // 4. SMS / Mesaj (multe formulări românești naturale)
+        val smsPatterns = listOf(
+            Regex("^(?:trimite(?:-i)?\\s+(?:un\\s+)?(?:sms|mesaj)|da(?:-i)?\\s+(?:un\\s+)?(?:sms|mesaj)|scrie(?:-i)?)\\s+(?:lui|catre|la|pe)\\s+([^:,]+?)(?:[:,-]\\s*(.+)|\\s+(?:ca|cu\\s+textul)\\s+(.+))?$"),
+            Regex("^(?:trimite|da)\\s+(?:un\\s+)?(?:sms|mesaj)\\s+([+0-9][0-9\\s-]{3,})(?:[:,-]?\\s+(.+))?$")
+        )
+        for (rx in smsPatterns) {
+            rx.find(norm)?.let { m ->
+                val rawTarget = m.groupValues[1].trim()
+                val body = m.groupValues.drop(2).firstOrNull { it.isNotBlank() }.orEmpty().trim()
+                if (rawTarget.isNotBlank()) return ParsedCommand("SEND_SMS", rawTarget, body)
+            }
+        }
+
+        // 5. Apelare (sună, sun-o, sună-l, apelează, dă telefon, dă un apel)
+        val callPatterns = listOf(
+            Regex("^(?:suna(?:-l|-o)?|sun-o|sun-l|suni?\\s+(?:pe|la)|apeleaza(?:-l|-o)?|da(?:-i)?\\s+(?:un\\s+)?(?:telefon|apel)\\s+(?:lui|la|pe)|suna)\\s+(?:pe\\s+|la\\s+|lui\\s+)?(.+)$")
+        )
+        for (rx in callPatterns) {
+            rx.find(norm)?.let { m ->
+                val targetNorm = m.groupValues[1].trim()
+                if (targetNorm.isNotBlank()) {
+                    val target = safeSuffixAfter(text, m.range.last, targetNorm)
+                    return ParsedCommand("CALL_CONTACT", target)
+                }
+            }
+        }
+
+        // 6. Căutare pe Google
         Regex("^(?:cauta\\s+pe\\s+(?:google|internet|net)\\s+)(.+)$")
             .find(norm)?.let { m ->
-                val q = text.substring(text.length - m.groupValues[1].length).trim()
+                val q = safeSuffixAfter(text, m.range.last, m.groupValues[1].trim())
                 if (q.isNotBlank()) return ParsedCommand("GOOGLE_SEARCH", q)
             }
 
-        // Apelare
-        Regex("^(?:suna(?:-l|-o)?\\s+(?:pe\\s+)?|apeleaza(?:-l|-o)?\\s+(?:pe\\s+)?)(.+)$")
-            .find(norm)?.let {
-                val origTarget = text.substring(text.length - it.groupValues[1].length).trim()
-                if (origTarget.isNotBlank()) return ParsedCommand("CALL_CONTACT", origTarget)
-            }
-
-        // SMS
-        Regex("^(?:trimite\\s+(?:un\\s+)?(?:sms|mesaj)\\s+(?:lui|catre|la)\\s+|scrie-i\\s+lui\\s+)([^:]+?)(?::\\s*(.+)|\\s+ca\\s+(.+))?$")
+        // 7. Căutare contact
+        Regex("^(?:cauta\\s+(?:in\\s+contacte\\s+|contact(?:ul)?\\s+)|gaseste\\s+contact(?:ul)?\\s+)(.+)$")
             .find(norm)?.let { m ->
-                val targetLen = m.groupValues[1].trim()
-                val body = (m.groupValues[2].ifBlank { m.groupValues[3] }).trim()
-                if (targetLen.isNotBlank()) return ParsedCommand("SEND_SMS", targetLen, body)
-            }
-
-        // Căutare contact
-        Regex("^(?:cauta\\s+(?:in\\s+contacte\\s+)?|gaseste\\s+contact(?:ul)?\\s+)(.+)$")
-            .find(norm)?.let {
-                val query = text.substring(text.length - it.groupValues[1].length).trim()
+                val query = safeSuffixAfter(text, m.range.last, m.groupValues[1].trim())
                 if (query.isNotBlank()) return ParsedCommand("SEARCH_CONTACT", query)
             }
 
-        // Notiță directă
-        Regex("^(?:noteaza|creeaza\\s+o\\s+notita|salveaza\\s+notita)\\s*[:\\-]\\s*(.+)$")
-            .find(norm)?.let {
-                val content = text.substring(text.length - it.groupValues[1].length).trim()
+        // 8. Notiță directă
+        Regex("^(?:noteaza|creeaza\\s+o\\s+notita|salveaza\\s+notita)\\s*[:\\-\\s]\\s*(.+)$")
+            .find(norm)?.let { m ->
+                val content = safeSuffixAfter(text, m.range.last, m.groupValues[1].trim())
                 if (content.isNotBlank()) return ParsedCommand("CREATE_NOTE", "Notiță rapidă", content)
             }
 
-        // Memento rapid: "amintește-mi peste 10 minute să ..."
+        // 9. Memento rapid: "amintește-mi peste 10 minute să ..."
         Regex("^aminteste(?:-mi)?\\s+peste\\s+(\\d+)\\s*(?:min|minute|minut)?\\s*(?:sa\\s+)?(.+)$")
             .find(norm)?.let { m ->
                 val mins = m.groupValues[1].toIntOrNull() ?: 15
-                val title = text.substring(text.length - m.groupValues[2].length).trim()
+                val title = safeSuffixAfter(text, m.range.last, m.groupValues[2].trim())
                 if (title.isNotBlank()) return ParsedCommand("CREATE_REMINDER", title, "", mins)
             }
 
-        // Setări sistem (inclusiv „pornește wifi”, „activează bluetooth”, „mergi la setări”)
+        // 10. Setări sistem
         val settingsKeywords = listOf(
             "setari", "setarile", "wifi", "wi-fi", "bluetooth", "luminozitate",
-            "afisaj", "baterie", "locatie", "gps", "date mobile", "notificari"
+            "afisaj", "baterie", "locatie", "gps", "date mobile", "notificari", "sunet"
         )
         if (settingsKeywords.any { kw ->
                 norm.contains("deschide $kw") ||
@@ -222,17 +291,18 @@ object CommandParser {
             return ParsedCommand("OPEN_SETTINGS", norm)
         }
 
-        // Deschide website
+        // 11. Deschide website
         Regex("^(?:deschide|porneste|intra\\s+pe)\\s+(?:site-ul\\s+)?((?:https?://)?[a-z0-9\\-]+\\.[a-z]{2,}(?:/\\S*)?)$")
             .find(norm)?.let {
                 return ParsedCommand("OPEN_WEBSITE", it.groupValues[1])
             }
 
-        // Deschide / pornește / lansează / intră în / dă drumul la [aplicație]
-        Regex("^(?:deschide|porneste|lanseaza|intra\\s+pe|intra\\s+in|da\\s+drumul\\s+la)\\s+(?:aplicatia\\s+)?(.+)$")
-            .find(norm)?.let {
-                val target = text.substring(text.length - it.groupValues[1].length).trim()
-                if (target.isNotBlank() && !target.contains(".")) {
+        // 12. Deschide / pornește / lansează / intră în / dă drumul la [aplicație]
+        Regex("^(?:deschide(?:-mi)?|porneste(?:-mi)?|lanseaza|intra\\s+pe|intra\\s+in|da\\s+drumul\\s+la)\\s+(?:aplicatia\\s+)?(.+)$")
+            .find(norm)?.let { m ->
+                val targetNorm = m.groupValues[1].trim()
+                if (targetNorm.isNotBlank() && !targetNorm.contains(".")) {
+                    val target = safeSuffixAfter(text, m.range.last, targetNorm)
                     return ParsedCommand("OPEN_APP", target)
                 }
             }

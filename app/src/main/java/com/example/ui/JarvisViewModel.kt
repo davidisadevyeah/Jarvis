@@ -353,7 +353,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun preparePendingActionFromCommand(cmd: ParsedCommand): String {
         return when (cmd.type) {
             "CALL_CONTACT" -> {
-                if (!ContactsHelper.hasContactsPermission(appContext)) {
+                if (CommandParser.isPhoneNumber(cmd.target)) {
+                    val clean = cmd.target.trim()
+                    _pendingAction.value = PendingAction.DialContact(clean, clean)
+                    "Am pregătit apelatorul pentru numărul $clean. Confirmă mai jos."
+                } else if (!ContactsHelper.hasContactsPermission(appContext)) {
                     _pendingAction.value = PendingAction.RequestContactsPermission(
                         pendingQuery = cmd.target,
                         purpose = ContactActionPurpose.CALL
@@ -364,7 +368,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             "SEND_SMS" -> {
-                if (!ContactsHelper.hasContactsPermission(appContext)) {
+                if (CommandParser.isPhoneNumber(cmd.target)) {
+                    val clean = cmd.target.trim()
+                    _pendingAction.value = PendingAction.ComposeSms(clean, clean, cmd.body)
+                    "Am pregătit mesajul SMS către numărul $clean. Confirmă mai jos."
+                } else if (!ContactsHelper.hasContactsPermission(appContext)) {
                     _pendingAction.value = PendingAction.RequestContactsPermission(
                         pendingQuery = cmd.target,
                         purpose = ContactActionPurpose.SMS,
@@ -426,6 +434,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 _pendingAction.value = PendingAction.AdjustVolume(action)
                 "Confirmă mai jos pentru: ${action.labelRo.lowercase()}."
+            }
+            "MEDIA" -> {
+                val keyCode = cmd.target.toIntOrNull() ?: android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                val label = cmd.body.ifBlank { "Control media" }
+                _pendingAction.value = PendingAction.MediaControl(keyCode, label)
+                "Confirmă mai jos: $label."
             }
             "CREATE_NOTE" -> {
                 _pendingAction.value = PendingAction.CreateNote(
@@ -552,6 +566,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     PhoneActions.adjustVolume(appContext, action.volumeAction).fold(
                         onSuccess = { it },
                         onFailure = { "Nu am putut modifica volumul: ${it.localizedMessage}" }
+                    )
+                }
+                is PendingAction.MediaControl -> {
+                    PhoneActions.dispatchMediaControl(appContext, action.keyCode, action.actionLabel).fold(
+                        onSuccess = { "Am trimis comanda: $it." },
+                        onFailure = { "Nu am putut controla playerul media: ${it.localizedMessage}" }
                     )
                 }
                 is PendingAction.CreateNote -> {

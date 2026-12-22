@@ -382,10 +382,11 @@ fun AssistantScreen(
             "Deschide Camera",
             "Deschide YouTube",
             "Volum mai tare",
+            "Volum mai încet",
+            "Pauză muzică",
             "Deschide Wi-Fi",
             "Ora și data",
-            "Calculează 15% din 380",
-            "Traduce în engleză: Bună dimineața"
+            "Calculează 15% din 380"
         )
         Row(
             modifier = Modifier

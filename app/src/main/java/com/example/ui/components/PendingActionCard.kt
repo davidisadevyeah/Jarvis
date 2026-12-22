@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sms
@@ -62,6 +63,7 @@ fun PendingActionCard(
         is PendingAction.OpenWebsite -> Icons.Rounded.Language
         is PendingAction.ToggleFlashlight -> Icons.Rounded.FlashlightOn
         is PendingAction.AdjustVolume -> Icons.Rounded.VolumeUp
+        is PendingAction.MediaControl -> Icons.Rounded.MusicNote
         is PendingAction.CreateNote -> Icons.Rounded.StickyNote2
         is PendingAction.CreateReminder -> Icons.Rounded.NotificationsActive
         is PendingAction.RequestContactsPermission -> Icons.Rounded.Contacts

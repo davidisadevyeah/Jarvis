@@ -44,7 +44,28 @@ object PhoneActions {
                 }
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            try {
+                context.startActivity(intent)
+            } catch (_: android.content.ActivityNotFoundException) {
+                val fallback = Intent(Intent.ACTION_SENDTO).apply {
+                    data = Uri.parse("sms:${Uri.encode(clean)}")
+                    if (messageBody.isNotBlank()) {
+                        putExtra("sms_body", messageBody)
+                    }
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallback)
+            }
+        }
+
+    fun dispatchMediaControl(context: Context, keyCode: Int, labelRo: String): Result<String> =
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val down = android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode)
+            val up = android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode)
+            am.dispatchMediaKeyEvent(down)
+            am.dispatchMediaKeyEvent(up)
+            labelRo
         }
 
     fun listInstalledApps(context: Context): List<ResolvedApp> {
