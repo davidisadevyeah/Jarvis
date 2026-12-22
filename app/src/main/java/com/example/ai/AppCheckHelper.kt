@@ -92,13 +92,18 @@ fun getAppCheckDiagnostics(context: Context): AppCheckDiagnostics {
         }
         val apps = FirebaseApp.getApps(context)
         if (apps.isEmpty()) {
+            val res = context.resources
+            val pkg = context.packageName
+            val hasAppId = res.getIdentifier("google_app_id", "string", pkg) != 0
+            val hasProjId = res.getIdentifier("project_id", "string", pkg) != 0
+            val hasApiKey = res.getIdentifier("google_api_key", "string", pkg) != 0
             return AppCheckDiagnostics(
                 isDebugBuild = isDebug,
                 firebaseInitialized = false,
                 projectId = null,
                 applicationId = null,
                 debugToken = null,
-                statusNote = "Firebase nu este inițializat în acest APK. Verifică dacă fișierul app/google-services.json a fost inclus pe GitHub înainte de build."
+                statusNote = "APK v${BuildConfig.VERSION_NAME} • Resurse Firebase în APK: google_app_id=${if (hasAppId) "OK" else "LIPSĂ"}, project_id=${if (hasProjId) "OK" else "LIPSĂ"}, google_api_key=${if (hasApiKey) "OK" else "LIPSĂ"}."
             )
         }
         val app = FirebaseApp.getInstance()

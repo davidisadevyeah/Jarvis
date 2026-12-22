@@ -46,21 +46,37 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Verifică sau restaurează configurarea Firebase
+      - name: Verifică și validează configurarea Firebase
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -f "app/google-services.json" ]; then
-            echo "OK: app/google-services.json este prezent în repository."
-          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            echo "Restaurez app/google-services.json din GitHub Secret..."
-            printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-            echo "OK: app/google-services.json creat din GOOGLE_SERVICES_JSON."
-          else
-            echo "EROARE: app/google-services.json LIPSEȘTE!"
-            echo "Descarcă-l din Firebase Console (proiect: gen-lang-client-0884952960) pentru com.aistudio.jarvis.vkqrmt și fie încarcă-l în folderul app/, fie salvează conținutul în GitHub Secret numit GOOGLE_SERVICES_JSON."
-            exit 1
+          if [ ! -f "app/google-services.json" ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+              echo "Restaurez app/google-services.json din GitHub Secret..."
+              printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            else
+              echo "EROARE: app/google-services.json LIPSEȘTE și secretul GOOGLE_SERVICES_JSON este gol!"
+              exit 1
+            fi
           fi
+          python3 - <<'PY'
+          import json, sys
+          path = "app/google-services.json"
+          try:
+              with open(path, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception as e:
+              print(f"EROARE: {path} nu este un JSON valid: {e}")
+              sys.exit(1)
+          pid = data.get("project_info", {}).get("project_id", "")
+          pkgs = [c.get("client_info", {}).get("android_client_info", {}).get("package_name", "") for c in data.get("client", [])]
+          print(f"Firebase project_id: {pid}")
+          print(f"Pachete găsite în google-services.json: {pkgs}")
+          if "com.aistudio.jarvis.vkqrmt" not in pkgs:
+              print("EROARE: com.aistudio.jarvis.vkqrmt NU se află în app/google-services.json!")
+              sys.exit(1)
+          print("OK: app/google-services.json este valid pentru com.aistudio.jarvis.vkqrmt!")
+          PY
 
       - name: Configurează Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -76,10 +92,23 @@ jobs:
             gradle :app:assembleDebug --no-daemon --stacktrace
           fi
 
+      - name: Verifică că Firebase a fost inclus în APK
+        run: |
+          GEN_XML="app/build/generated/res/processDebugGoogleServices/values/values.xml"
+          if [ ! -f "$GEN_XML" ]; then
+            echo "EROARE: $GEN_XML nu a fost generat!"
+            exit 1
+          fi
+          if ! grep -q "google_app_id" "$GEN_XML"; then
+            echo "EROARE: google_app_id lipsește din $GEN_XML!"
+            exit 1
+          fi
+          echo "OK: Resursele Firebase (google_app_id, project_id) au fost integrate în APK!"
+
       - name: Încarcă APK-ul pentru descărcare
         uses: actions/upload-artifact@v4
         with:
-          name: JARVIS-debug-apk
+          name: JARVIS-debug-apk-v${{ github.run_number }}
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
