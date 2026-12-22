@@ -46,6 +46,14 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Verifică configurarea Firebase
+        run: |
+          if [ -f "app/google-services.json" ]; then
+            echo "OK: app/google-services.json este prezent în build."
+          else
+            echo "ATENȚIE: app/google-services.json LIPSEȘTE din repository! Firebase NU va funcționa în APK."
+          fi
+
       - name: Configurează Gradle
         uses: gradle/actions/setup-gradle@v4
         with:

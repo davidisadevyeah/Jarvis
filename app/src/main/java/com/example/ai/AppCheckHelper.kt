@@ -8,6 +8,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import java.util.UUID
 
 private const val TAG = "AppCheckInit"
 
@@ -15,6 +16,15 @@ private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
+
+data class AppCheckDiagnostics(
+    val isDebugBuild: Boolean,
+    val firebaseInitialized: Boolean,
+    val projectId: String?,
+    val applicationId: String?,
+    val debugToken: String?,
+    val statusNote: String
+)
 
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
@@ -36,7 +46,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     .commit()
                 Log.d(TAG, "App Check debug secret configured successfully from Intent.")
             } else if (prefs.getString(DEBUG_SECRET_KEY, null).isNullOrBlank()) {
-                val localUuid = java.util.UUID.randomUUID().toString()
+                val localUuid = UUID.randomUUID().toString()
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, localUuid)
                     .commit()
@@ -74,19 +84,66 @@ fun configureAppCheck(context: Context, intent: Intent?) {
     }
 }
 
-fun getDebugAppCheckToken(context: Context): String? {
-    if (!BuildConfig.DEBUG) return null
+fun getAppCheckDiagnostics(context: Context): AppCheckDiagnostics {
+    val isDebug = BuildConfig.DEBUG
     return try {
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
-        val persistenceKey = FirebaseApp.getInstance().persistenceKey
-        val prefs = context.getSharedPreferences(
-            "$DEBUG_STORE_PREFIX$persistenceKey",
-            Context.MODE_PRIVATE
+        val apps = FirebaseApp.getApps(context)
+        if (apps.isEmpty()) {
+            return AppCheckDiagnostics(
+                isDebugBuild = isDebug,
+                firebaseInitialized = false,
+                projectId = null,
+                applicationId = null,
+                debugToken = null,
+                statusNote = "Firebase nu este inițializat în acest APK. Verifică dacă fișierul app/google-services.json a fost inclus pe GitHub înainte de build."
+            )
+        }
+        val app = FirebaseApp.getInstance()
+        val options = app.options
+        val token = if (isDebug) {
+            val prefs = context.getSharedPreferences(
+                "$DEBUG_STORE_PREFIX${app.persistenceKey}",
+                Context.MODE_PRIVATE
+            )
+            val existing = prefs.getString(DEBUG_SECRET_KEY, null)
+            if (!existing.isNullOrBlank()) {
+                existing
+            } else {
+                val created = UUID.randomUUID().toString()
+                prefs.edit().putString(DEBUG_SECRET_KEY, created).commit()
+                created
+            }
+        } else {
+            null
+        }
+        val note = when {
+            isDebug && !token.isNullOrBlank() ->
+                "Build Debug • Adaugă token-ul în Firebase Console → App Check → Apps → com.aistudio.jarvis.vkqrmt → Manage debug tokens."
+            !isDebug ->
+                "Build Release • Folosește reCAPTCHA Enterprise pentru App Check."
+            else ->
+                "Nu s-a putut genera token-ul debug."
+        }
+        AppCheckDiagnostics(
+            isDebugBuild = isDebug,
+            firebaseInitialized = true,
+            projectId = options.projectId,
+            applicationId = options.applicationId,
+            debugToken = token,
+            statusNote = note
         )
-        prefs.getString(DEBUG_SECRET_KEY, null)
-    } catch (_: Exception) {
-        null
+    } catch (e: Exception) {
+        Log.e(TAG, "Failed to inspect Firebase App Check diagnostics", e)
+        AppCheckDiagnostics(
+            isDebugBuild = isDebug,
+            firebaseInitialized = false,
+            projectId = null,
+            applicationId = null,
+            debugToken = null,
+            statusNote = "Eroare inițializare Firebase: ${e.localizedMessage ?: "verifică app/google-services.json"}"
+        )
     }
 }

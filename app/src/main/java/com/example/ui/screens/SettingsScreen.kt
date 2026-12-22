@@ -92,7 +92,7 @@ fun SettingsScreen(
     val wakeLastHeard by viewModel.wakeLastHeard.collectAsStateWithLifecycle()
     val sherpaStatus by viewModel.sherpaStatus.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
-    val debugToken = remember { viewModel.debugAppCheckToken }
+    val diagnostics = remember(connectionStatus) { viewModel.readAppCheckDiagnostics() }
     var copiedToken by remember { mutableStateOf(false) }
 
     var showClearDialog by remember { mutableStateOf(false) }
@@ -197,36 +197,55 @@ fun SettingsScreen(
                     Text("Testează conexiunea AI", color = MaterialTheme.colorScheme.onPrimary)
                 }
 
-                if (!debugToken.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.glassSurfaceSubtle,
-                        border = BorderStroke(1.dp, colors.statusWarning.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = "Token debug App Check (pentru APK instalat pe telefon)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.statusWarning
-                            )
+                Spacer(modifier = Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.glassSurfaceSubtle,
+                    border = BorderStroke(
+                        1.dp,
+                        if (diagnostics.firebaseInitialized) colors.statusWarning.copy(alpha = 0.55f)
+                        else colors.statusError.copy(alpha = 0.7f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("app_check_diagnostics_card")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = if (diagnostics.firebaseInitialized) {
+                                "Diagnostic Firebase & Token App Check"
+                            } else {
+                                "Firebase NU este inițializat în APK!"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (diagnostics.firebaseInitialized) colors.statusWarning else colors.statusError
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = diagnostics.statusNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                        if (diagnostics.firebaseInitialized && !diagnostics.projectId.isNullOrBlank()) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Dacă primești eroare HTTP 403 pe telefonul real, copiază codul de mai jos și adaugă-l în Firebase Console → App Check → Apps → com.aistudio.jarvis.vkqrmt → Manage debug tokens (proiect: gen-lang-client-0884952960).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = debugToken,
+                                text = "Proiect: ${diagnostics.projectId} • Debug: ${if (diagnostics.isDebugBuild) "Da" else "Nu"}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = colors.textPrimary
+                                color = colors.textMuted
+                            )
+                        }
+                        if (!diagnostics.debugToken.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = diagnostics.debugToken,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textPrimary,
+                                modifier = Modifier.testTag("app_check_token_value")
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             OutlinedButton(
                                 onClick = {
-                                    clipboard.setText(AnnotatedString(debugToken))
+                                    clipboard.setText(AnnotatedString(diagnostics.debugToken))
                                     copiedToken = true
                                 },
                                 modifier = Modifier

@@ -8,8 +8,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiConnectionStatus
 import com.example.ai.AiStreamEvent
+import com.example.ai.AppCheckDiagnostics
 import com.example.ai.JarvisAiRepository
-import com.example.ai.getDebugAppCheckToken
+import com.example.ai.getAppCheckDiagnostics
 import com.example.data.ChatMessageEntity
 import com.example.data.JarvisDatabase
 import com.example.data.JarvisSettings
@@ -133,8 +134,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val _installedApps = MutableStateFlow<List<ResolvedApp>>(emptyList())
     val installedApps: StateFlow<List<ResolvedApp>> = _installedApps.asStateFlow()
 
-    val debugAppCheckToken: String?
-        get() = getDebugAppCheckToken(appContext)
+    fun readAppCheckDiagnostics(): AppCheckDiagnostics =
+        getAppCheckDiagnostics(appContext)
 
     private var lastTurnWasVoice = false
     private var activeAiJob: Job? = null
