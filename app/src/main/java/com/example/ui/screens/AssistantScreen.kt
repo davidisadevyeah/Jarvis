@@ -100,6 +100,7 @@ fun AssistantScreen(
     val rmsLevel by viewModel.rmsLevel.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
     val wakeRunning by viewModel.wakeServiceRunning.collectAsStateWithLifecycle()
+    val accessibilityConnected by viewModel.accessibilityConnected.collectAsStateWithLifecycle()
     val inputText by viewModel.inputText.collectAsStateWithLifecycle()
 
     val listState = rememberLazyListState()
@@ -178,6 +179,13 @@ fun AssistantScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (accessibilityConnected) {
+                    StatusPill(
+                        label = "ACC",
+                        dotColor = colors.accent,
+                        modifier = Modifier.testTag("accessibility_status_badge")
+                    )
+                }
                 if (isListening || wakeRunning) {
                     StatusPill(
                         label = if (isListening) "MIC" else "VASEA",
@@ -377,6 +385,12 @@ fun AssistantScreen(
 
         // Sugestii rapide (inclusiv comenzi directe offline de control telefon!)
         val quickPrompts = listOf(
+            "Înapoi",
+            "Acasă",
+            "Notificări",
+            "Screenshot",
+            "Derulează jos",
+            "Citește ecranul",
             "Aprinde lanterna",
             "Stinge lanterna",
             "Deschide Camera",

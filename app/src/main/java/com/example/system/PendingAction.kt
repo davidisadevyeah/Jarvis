@@ -1,6 +1,8 @@
 package com.example.system
 
 import android.view.KeyEvent
+import com.example.accessibility.GlobalControlAction
+import com.example.accessibility.SwipeDirection
 import org.json.JSONObject
 import java.util.UUID
 
@@ -113,6 +115,52 @@ sealed class PendingAction(val id: String = UUID.randomUUID().toString()) {
         override val description: String =
             "Pentru a căuta „$pendingQuery” în agenda ta, JARVIS are nevoie de acces doar-citire la contacte. Nu modific și nu îmbin contactele."
     }
+
+    data class GlobalSystemAction(
+        val globalAction: GlobalControlAction
+    ) : PendingAction() {
+        override val title: String = globalAction.labelRo
+        override val description: String =
+            "Confirmă pentru a executa comanda de sistem „${globalAction.labelRo}” prin Accessibility."
+    }
+
+    data class GestureSwipe(
+        val direction: SwipeDirection
+    ) : PendingAction() {
+        override val title: String = direction.labelRo
+        override val description: String =
+            "Confirmă pentru a efectua gestul „${direction.labelRo}” pe ecran."
+    }
+
+    data class ClickOnScreen(
+        val targetText: String
+    ) : PendingAction() {
+        override val title: String = "Apasă pe ecran"
+        override val description: String =
+            "Confirmă pentru a apăsa pe elementul „$targetText” vizibil pe ecranul activ."
+    }
+
+    data class TypeOnScreen(
+        val text: String
+    ) : PendingAction() {
+        override val title: String = "Scrie în câmpul activ"
+        override val description: String =
+            "Confirmă pentru a scrie „$text” în câmpul selectat (câmpurile de parolă sunt blocate)."
+    }
+
+    data object ReadScreen : PendingAction() {
+        override val title: String = "Citește ecranul"
+        override val description: String =
+            "Confirmă pentru a citi textul vizibil pe ecranul curent (parolele sunt ignorate)."
+    }
+
+    data class EnableAccessibility(
+        val requestedActionLabel: String
+    ) : PendingAction() {
+        override val title: String = "Activează Accessibility"
+        override val description: String =
+            "Pentru „$requestedActionLabel”, activează serviciul JARVIS în Setări → Accesibilitate → Aplicații instalate → JARVIS. Parolele nu sunt citite și nu sunt salvate."
+    }
 }
 
 enum class ContactActionPurpose {
@@ -216,6 +264,54 @@ object CommandParser {
                 else -> ParsedCommand("VOLUME", "UP")
             }
         }
+
+        // 3b. Control complet telefon prin Accessibility (global actions, gesturi, click, scriere, citire ecran)
+        when {
+            norm in listOf("inapoi", "da inapoi", "mergi inapoi", "butonul inapoi", "back") ->
+                return ParsedCommand("GLOBAL_ACTION", "BACK")
+            norm in listOf("acasa", "mergi acasa", "ecran principal", "ecranul principal", "home", "du-ma acasa") ->
+                return ParsedCommand("GLOBAL_ACTION", "HOME")
+            norm in listOf("recente", "aplicatii recente", "aplicatiile recente", "task-uri", "taskuri", "recents", "deschide recente") ->
+                return ParsedCommand("GLOBAL_ACTION", "RECENTS")
+            norm in listOf(
+                "notificari", "notificarile", "arata notificarile", "arata notificari",
+                "deschide notificarile", "trage notificarile", "bara de notificari", "vezi notificarile"
+            ) -> return ParsedCommand("GLOBAL_ACTION", "NOTIFICATIONS")
+            norm in listOf("setari rapide", "panou rapid", "panoul rapid", "comenzi rapide", "quick settings", "deschide setari rapide") ->
+                return ParsedCommand("GLOBAL_ACTION", "QUICK_SETTINGS")
+            norm in listOf("meniu oprire", "meniul de oprire", "meniu power", "power menu", "opreste telefonul", "inchide telefonul") ->
+                return ParsedCommand("GLOBAL_ACTION", "POWER_DIALOG")
+            norm in listOf("blocheaza ecranul", "blocheaza telefonul", "lock screen", "inchide ecranul") ->
+                return ParsedCommand("GLOBAL_ACTION", "LOCK_SCREEN")
+            norm in listOf(
+                "captura de ecran", "fa captura de ecran", "fa o captura de ecran",
+                "screenshot", "fa un screenshot", "fa poza la ecran", "print screen"
+            ) -> return ParsedCommand("GLOBAL_ACTION", "SCREENSHOT")
+
+            norm in listOf("deruleaza in jos", "deruleaza jos", "da mai jos", "scroll jos", "scroll down", "da in jos") ->
+                return ParsedCommand("GESTURE_SWIPE", "DOWN")
+            norm in listOf("deruleaza in sus", "deruleaza sus", "da mai sus", "scroll sus", "scroll up", "da in sus") ->
+                return ParsedCommand("GESTURE_SWIPE", "UP")
+            norm in listOf("gliseaza la stanga", "gliseaza stanga", "swipe stanga", "swipe left", "da la stanga") ->
+                return ParsedCommand("GESTURE_SWIPE", "LEFT")
+            norm in listOf("gliseaza la dreapta", "gliseaza dreapta", "swipe dreapta", "swipe right", "da la dreapta") ->
+                return ParsedCommand("GESTURE_SWIPE", "RIGHT")
+
+            norm in listOf("citeste ecranul", "ce este pe ecran", "ce e pe ecran", "ce scrie pe ecran", "arata ce e pe ecran") ->
+                return ParsedCommand("READ_SCREEN", "")
+        }
+
+        Regex("^(?:scrie\\s+textul|scrie\\s+aici|scrie\\s+pe\\s+ecran|tasteaza|introdu\\s+textul)\\s*[:\\-]?\\s+(.+)$")
+            .find(norm)?.let { m ->
+                val toType = safeSuffixAfter(text, m.range.last, m.groupValues[1].trim())
+                if (toType.isNotBlank()) return ParsedCommand("TYPE_TEXT", toType)
+            }
+
+        Regex("^(?:apasa\\s+pe|apasati\\s+pe|click\\s+pe|da\\s+click\\s+pe|selecteaza|atinge)\\s+(.+)$")
+            .find(norm)?.let { m ->
+                val target = safeSuffixAfter(text, m.range.last, m.groupValues[1].trim())
+                if (target.isNotBlank()) return ParsedCommand("CLICK_TEXT", target)
+            }
 
         // 4. SMS / Mesaj (multe formulări românești naturale)
         val smsPatterns = listOf(

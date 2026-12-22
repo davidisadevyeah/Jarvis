@@ -23,4 +23,5 @@
     <string name="wake_channel_desc">Notificare activă cât timp asistentul ascultă cuvântul de activare Vasea.</string>
     <string name="reminder_channel_name">Mementouri JARVIS</string>
     <string name="reminder_channel_desc">Alarme și notificări locale create de asistentul JARVIS.</string>
+    <string name="accessibility_service_description">Permite asistentului JARVIS să execute acțiuni cerute explicit de tine: navigare (Înapoi, Acasă, Recente), notificări, capturi de ecran, derulare, apăsare pe butoane, introducere de text și citirea ecranului. Nu citim și nu salvăm parole.</string>
 </resources>

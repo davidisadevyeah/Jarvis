@@ -76,6 +76,11 @@ class JarvisAiRepository(private val context: Context) {
                - "SEARCH_CONTACT" (target = numele căutat)
                - "CREATE_NOTE" (target = titlu scurt, body = conținutul notiței)
                - "CREATE_REMINDER" (target = textul mementoului, timeMinutes = minute de acum înainte, ex: 15, 60, 1440)
+               - "GLOBAL_ACTION" (target = BACK | HOME | RECENTS | NOTIFICATIONS | QUICK_SETTINGS | POWER_DIALOG | LOCK_SCREEN | SCREENSHOT)
+               - "GESTURE_SWIPE" (target = DOWN | UP | LEFT | RIGHT)
+               - "CLICK_TEXT" (target = textul vizibil al butonului de apăsat pe ecran)
+               - "TYPE_TEXT" (target = textul de introdus în câmpul activ non-parolă)
+               - "READ_SCREEN" (target = "")
             6. Pentru întrebări generale, calcule, traduceri, compunerea de mesaje (fără cerere de trimitere imediată) sau explicații despre setările telefonului, răspunde direct fără bloc <<<CMD>>>.
             """.trimIndent()
         )

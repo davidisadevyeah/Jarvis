@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -64,6 +65,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.AiConnectionStatus
 import com.example.system.PhoneActions
@@ -92,6 +95,12 @@ fun SettingsScreen(
     val wakeLastHeard by viewModel.wakeLastHeard.collectAsStateWithLifecycle()
     val sherpaStatus by viewModel.sherpaStatus.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+    val accessibilityConnected by viewModel.accessibilityConnected.collectAsStateWithLifecycle()
+    var accessibilityEnabled by remember { mutableStateOf(viewModel.isAccessibilityEnabled()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        accessibilityEnabled = viewModel.isAccessibilityEnabled()
+    }
+    val isAccessibilityActive = accessibilityConnected || accessibilityEnabled
     val diagnostics = remember(connectionStatus) { viewModel.readAppCheckDiagnostics() }
     var copiedToken by remember { mutableStateOf(false) }
 
@@ -267,7 +276,79 @@ fun SettingsScreen(
             }
         }
 
-        // 1b. Aplicații detectate pe telefon (control local offline)
+        // 1b. Control Complet Telefon (Accessibility)
+        item {
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("accessibility_settings_card"),
+                strongBorder = isAccessibilityActive
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Rounded.AccessibilityNew, contentDescription = null, tint = colors.accent)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Control Complet (Accessibility)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    StatusPill(
+                        label = if (isAccessibilityActive) "ACTIV" else "INACTIV",
+                        dotColor = if (isAccessibilityActive) colors.statusOnline else colors.statusWarning,
+                        pulsing = isAccessibilityActive
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Permite controlul telefonului doar la comanda ta explicită (cu confirmare): Înapoi, Acasă, Aplicații recente, Notificări, Setări rapide, Blocare ecran, Screenshot, derulare/glisare, apăsare pe text, tastare și citirea ecranului.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Confidențialitate: JARVIS NU citește, NU stochează și NU completează niciodată câmpuri de parolă și nu colectează date în fundal.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.accent
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Exemple: „Înapoi” • „Acasă” • „Notificări” • „Fă captură de ecran” • „Derulează în jos” • „Apasă pe Trimite” • „Scrie textul: Salut” • „Citește ecranul”",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = { viewModel.openAccessibilitySettings() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("open_accessibility_settings_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+                ) {
+                    Icon(Icons.Rounded.AccessibilityNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Activează / Gestionează Accessibility",
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Pe Android / Samsung: Setări → Accesibilitate → Aplicații instalate → JARVIS → Activ.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+            }
+        }
+
+        // 1c. Aplicații detectate pe telefon (control local offline)
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -666,7 +747,7 @@ fun SettingsScreen(
                 Text("Despre JARVIS", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Versiunea 1.0 • Asistent personal nativ Android (Kotlin + Jetpack Compose).\n\nMotor AI: Google Gemini securizat prin Firebase AI Logic și App Check (fără chei API în APK).\nStocare locală: Room Database și DataStore.\n\nFuncții care necesită configurare suplimentară opțională:\n• Motorul nativ sherpa-onnx KWS: necesită includerea bibliotecii native libsherpa-onnx-jni.so și a fișierelor de model Zipformer KWS (encoder/decoder/joiner.onnx, tokens.txt) în build.\n• Pachetul vocal românesc ro-RO: dacă lipsește pe dispozitiv, se descarcă gratuit din Setările TTS Android.",
+                    text = "Versiunea 1.3 • Asistent personal nativ Android (Kotlin + Jetpack Compose).\n\nMotor AI: Google Gemini securizat prin Firebase AI Logic și App Check (fără chei API în APK).\nStocare locală: Room Database și DataStore.\nControl telefon: Android AccessibilityService (doar la comandă explicită, parolele sunt blocate).\n\nFuncții care necesită configurare suplimentară opțională:\n• Serviciul Accessibility: se activează manual din Setări → Accesibilitate → Aplicații instalate → JARVIS.\n• Motorul nativ sherpa-onnx KWS: necesită includerea bibliotecii native libsherpa-onnx-jni.so și a fișierelor de model Zipformer KWS (encoder/decoder/joiner.onnx, tokens.txt) în build.\n• Pachetul vocal românesc ro-RO: dacă lipsește pe dispozitiv, se descarcă gratuit din Setările TTS Android.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )

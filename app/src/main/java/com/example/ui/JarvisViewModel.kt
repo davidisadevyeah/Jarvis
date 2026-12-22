@@ -6,6 +6,9 @@ import android.os.Build
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.accessibility.AccessibilityBridge
+import com.example.accessibility.GlobalControlAction
+import com.example.accessibility.SwipeDirection
 import com.example.ai.AiConnectionStatus
 import com.example.ai.AiStreamEvent
 import com.example.ai.AppCheckDiagnostics
@@ -142,6 +145,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     val wakeServiceRunning: StateFlow<Boolean> = WakeWordBridge.isServiceRunning
     val wakeLastHeard: StateFlow<String> = WakeWordBridge.lastHeardPreview
+    val accessibilityConnected: StateFlow<Boolean> = AccessibilityBridge.isConnected
+
+    fun isAccessibilityEnabled(): Boolean = AccessibilityBridge.isServiceActive(appContext)
+
+    fun openAccessibilitySettings() {
+        AccessibilityBridge.openAccessibilitySettings(appContext)
+    }
 
     private val ttsManager = RomanianTtsManager(appContext) {
         if (lastTurnWasVoice && settings.value.continuousVoice) {
@@ -460,6 +470,61 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 "Am pregătit mementoul pentru $friendly. Confirmă mai jos."
             }
+            "GLOBAL_ACTION" -> {
+                val globalAction = runCatching {
+                    GlobalControlAction.valueOf(cmd.target.uppercase())
+                }.getOrNull() ?: return "Nu am recunoscut acțiunea de sistem solicitată."
+                if (AccessibilityBridge.getService() == null) {
+                    _pendingAction.value = PendingAction.EnableAccessibility(globalAction.labelRo)
+                    "Pentru „${globalAction.labelRo}” este nevoie să activezi serviciul JARVIS Accessibility din Setări."
+                } else {
+                    _pendingAction.value = PendingAction.GlobalSystemAction(globalAction)
+                    "Am pregătit comanda „${globalAction.labelRo}”. Confirmă mai jos."
+                }
+            }
+            "GESTURE_SWIPE" -> {
+                val direction = runCatching {
+                    SwipeDirection.valueOf(cmd.target.uppercase())
+                }.getOrNull() ?: SwipeDirection.DOWN
+                if (AccessibilityBridge.getService() == null) {
+                    _pendingAction.value = PendingAction.EnableAccessibility(direction.labelRo)
+                    "Pentru „${direction.labelRo}” este nevoie să activezi serviciul JARVIS Accessibility din Setări."
+                } else {
+                    _pendingAction.value = PendingAction.GestureSwipe(direction)
+                    "Am pregătit gestul „${direction.labelRo}”. Confirmă mai jos."
+                }
+            }
+            "CLICK_TEXT" -> {
+                val label = cmd.target.trim()
+                if (label.isBlank()) return "Spune-mi pe ce buton sau text vrei să apăs."
+                if (AccessibilityBridge.getService() == null) {
+                    _pendingAction.value = PendingAction.EnableAccessibility("Apasă pe „$label”")
+                    "Pentru a apăsa pe „$label”, activează serviciul JARVIS Accessibility din Setări."
+                } else {
+                    _pendingAction.value = PendingAction.ClickOnScreen(label)
+                    "Am pregătit apăsarea pe „$label”. Confirmă mai jos."
+                }
+            }
+            "TYPE_TEXT" -> {
+                val textToType = cmd.target.trim()
+                if (textToType.isBlank()) return "Spune-mi ce text vrei să scriu."
+                if (AccessibilityBridge.getService() == null) {
+                    _pendingAction.value = PendingAction.EnableAccessibility("Scrie text pe ecran")
+                    "Pentru a scrie text pe ecran, activează serviciul JARVIS Accessibility din Setări."
+                } else {
+                    _pendingAction.value = PendingAction.TypeOnScreen(textToType)
+                    "Am pregătit introducerea textului „$textToType”. Confirmă mai jos."
+                }
+            }
+            "READ_SCREEN" -> {
+                if (AccessibilityBridge.getService() == null) {
+                    _pendingAction.value = PendingAction.EnableAccessibility("Citește ecranul")
+                    "Pentru a citi ecranul, activează serviciul JARVIS Accessibility din Setări."
+                } else {
+                    _pendingAction.value = PendingAction.ReadScreen
+                    "Confirmă mai jos pentru a citi textul vizibil pe ecran."
+                }
+            }
             else -> "Nu am recunoscut încă această comandă de sistem."
         }
     }
@@ -588,6 +653,67 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     if (scheduled) "Mementoul „${action.reminderTitle}” a fost programat (${action.friendlyTime})."
                     else "Mementoul a fost salvat în listă, însă notificarea nu a putut fi programată."
+                }
+                is PendingAction.GlobalSystemAction -> {
+                    val svc = AccessibilityBridge.getService()
+                    if (svc == null) {
+                        "Serviciul JARVIS Accessibility nu este activ. Activează-l din Setări → Accesibilitate."
+                    } else {
+                        svc.executeGlobalAction(action.globalAction).fold(
+                            onSuccess = { it },
+                            onFailure = { it.localizedMessage ?: "Nu am putut executa acțiunea de sistem." }
+                        )
+                    }
+                }
+                is PendingAction.GestureSwipe -> {
+                    val svc = AccessibilityBridge.getService()
+                    if (svc == null) {
+                        "Serviciul JARVIS Accessibility nu este activ. Activează-l din Setări → Accesibilitate."
+                    } else {
+                        svc.executeSwipe(action.direction).fold(
+                            onSuccess = { it },
+                            onFailure = { it.localizedMessage ?: "Nu am putut efectua gestul pe ecran." }
+                        )
+                    }
+                }
+                is PendingAction.ClickOnScreen -> {
+                    val svc = AccessibilityBridge.getService()
+                    if (svc == null) {
+                        "Serviciul JARVIS Accessibility nu este activ. Activează-l din Setări → Accesibilitate."
+                    } else {
+                        svc.clickNodeByText(action.targetText).fold(
+                            onSuccess = { it },
+                            onFailure = { it.localizedMessage ?: "Nu am putut apăsa pe „${action.targetText}”." }
+                        )
+                    }
+                }
+                is PendingAction.TypeOnScreen -> {
+                    val svc = AccessibilityBridge.getService()
+                    if (svc == null) {
+                        "Serviciul JARVIS Accessibility nu este activ. Activează-l din Setări → Accesibilitate."
+                    } else {
+                        svc.typeIntoFocusedField(action.text).fold(
+                            onSuccess = { it },
+                            onFailure = { it.localizedMessage ?: "Nu am putut introduce textul." }
+                        )
+                    }
+                }
+                is PendingAction.ReadScreen -> {
+                    val svc = AccessibilityBridge.getService()
+                    if (svc == null) {
+                        "Serviciul JARVIS Accessibility nu este activ. Activează-l din Setări → Accesibilitate."
+                    } else {
+                        val readMsg = svc.readVisibleScreenText().fold(
+                            onSuccess = { it },
+                            onFailure = { it.localizedMessage ?: "Nu am putut citi ecranul." }
+                        )
+                        if (settings.value.ttsEnabled) ttsManager.speak(readMsg)
+                        readMsg
+                    }
+                }
+                is PendingAction.EnableAccessibility -> {
+                    AccessibilityBridge.openAccessibilitySettings(appContext)
+                    "Am deschis Setările de Accesibilitate. Găsește „Aplicații instalate → JARVIS” și activează comutatorul."
                 }
                 else -> "Acțiune procesată."
             }

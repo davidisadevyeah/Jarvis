@@ -13,18 +13,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.ScreenSearchDesktop
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.StickyNote2
+import androidx.compose.material.icons.rounded.Swipe
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,6 +72,12 @@ fun PendingActionCard(
         is PendingAction.CreateNote -> Icons.Rounded.StickyNote2
         is PendingAction.CreateReminder -> Icons.Rounded.NotificationsActive
         is PendingAction.RequestContactsPermission -> Icons.Rounded.Contacts
+        is PendingAction.GlobalSystemAction -> Icons.Rounded.AccessibilityNew
+        is PendingAction.GestureSwipe -> Icons.Rounded.Swipe
+        is PendingAction.ClickOnScreen -> Icons.Rounded.TouchApp
+        is PendingAction.TypeOnScreen -> Icons.Rounded.Keyboard
+        is PendingAction.ReadScreen -> Icons.Rounded.ScreenSearchDesktop
+        is PendingAction.EnableAccessibility -> Icons.Rounded.AccessibilityNew
     }
 
     GlassCard(
@@ -204,7 +215,11 @@ fun PendingActionCard(
                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (action is PendingAction.RequestContactsPermission) "Acordă acces" else "Confirmă",
+                        text = when (action) {
+                            is PendingAction.RequestContactsPermission -> "Acordă acces"
+                            is PendingAction.EnableAccessibility -> "Deschide Setări"
+                            else -> "Confirmă"
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }
