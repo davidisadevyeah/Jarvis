@@ -69,13 +69,20 @@ class RomanianTtsManager(
         tts?.setPitch(speechPitch)
     }
 
-    fun speak(text: String, forceSpeakerStream: Boolean = false) {
+    fun speak(
+        text: String,
+        forceSpeakerStream: Boolean = false,
+        overrideRate: Float? = null,
+        overridePitch: Float? = null
+    ) {
         if (!isInitialized || text.isBlank()) return
         val cleanedForSpeech = text
             .replace(Regex("[*#_`~]+"), "")
             .replace(Regex("https?://\\S+"), "link web")
             .trim()
         if (cleanedForSpeech.isBlank()) return
+        tts?.setSpeechRate((overrideRate ?: speechRate).coerceIn(0.55f, 1.85f))
+        tts?.setPitch((overridePitch ?: speechPitch).coerceIn(0.5f, 1.8f))
         val utteranceId = UUID.randomUUID().toString()
         val params = if (forceSpeakerStream) {
             Bundle().apply {

@@ -46,6 +46,64 @@ object PrankEffectsHelper {
 
     fun playSystemAlert() = playTone(ToneGenerator.TONE_SUP_ERROR, 520, 88)
 
+    fun playBusyTone() = playTone(ToneGenerator.TONE_SUP_BUSY, 1300, 88)
+
+    fun playDialRingback() = playTone(ToneGenerator.TONE_SUP_RINGTONE, 1400, 86)
+
+    fun playDtmfSecretSequence() {
+        Thread {
+            val tones = intArrayOf(
+                ToneGenerator.TONE_DTMF_3,
+                ToneGenerator.TONE_DTMF_1,
+                ToneGenerator.TONE_DTMF_7,
+                ToneGenerator.TONE_DTMF_9,
+                ToneGenerator.TONE_DTMF_P
+            )
+            runCatching {
+                val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 85)
+                tones.forEach { t ->
+                    tg.startTone(t, 110)
+                    Thread.sleep(155L)
+                }
+                Thread.sleep(150L)
+                tg.release()
+            }.onFailure { Log.w(TAG, "Nu s-a putut reda secvența DTMF", it) }
+        }.start()
+    }
+
+    fun playSciFiScanner() {
+        Thread {
+            val steps = listOf(
+                ToneGenerator.TONE_PROP_BEEP to 110,
+                ToneGenerator.TONE_PROP_BEEP2 to 110,
+                ToneGenerator.TONE_PROP_ACK to 240
+            )
+            runCatching {
+                val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 88)
+                steps.forEach { (tone, ms) ->
+                    tg.startTone(tone, ms)
+                    Thread.sleep(ms.toLong() + 65L)
+                }
+                Thread.sleep(120L)
+                tg.release()
+            }.onFailure { Log.w(TAG, "Nu s-a putut reda scannerul sci-fi", it) }
+        }.start()
+    }
+
+    fun playGhostNotificationChime(context: Context) {
+        runCatching {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            if (uri != null) {
+                RingtoneManager.getRingtone(context.applicationContext, uri)?.play()
+            } else {
+                playTone(ToneGenerator.TONE_PROP_BEEP2, 260, 90)
+            }
+        }.onFailure {
+            playTone(ToneGenerator.TONE_PROP_BEEP2, 260, 90)
+        }
+        vibratePulse(context, longArrayOf(0, 140, 80, 140))
+    }
+
     fun vibratePulse(context: Context, pattern: LongArray = longArrayOf(0, 180, 100, 180)) {
         runCatching {
             val vibrator = getVibrator(context) ?: return@runCatching
@@ -57,6 +115,19 @@ object PrankEffectsHelper {
                 vibrator.vibrate(pattern, -1)
             }
         }.onFailure { Log.w(TAG, "Nu s-a putut porni vibrația", it) }
+    }
+
+    fun vibrateHeartbeat(context: Context) =
+        vibratePulse(context, longArrayOf(0, 90, 90, 140, 420, 90, 90, 140, 420, 90, 90, 140))
+
+    fun vibrateSosFun(context: Context) =
+        vibratePulse(
+            context,
+            longArrayOf(0, 100, 90, 100, 90, 100, 180, 260, 90, 260, 90, 260, 180, 100, 90, 100, 90, 100)
+        )
+
+    fun stopAllEffects(context: Context) {
+        stopIncomingCallRing(context)
     }
 
     fun startIncomingCallRing(context: Context) {

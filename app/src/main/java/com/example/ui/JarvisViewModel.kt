@@ -27,6 +27,8 @@ import com.example.data.JarvisDatabase
 import com.example.data.JarvisSettings
 import com.example.data.LocalRepository
 import com.example.data.NoteEntity
+import com.example.data.PrankCatalog
+import com.example.data.PrankLineItem
 import com.example.data.ReminderEntity
 import com.example.data.ReminderReceiver
 import com.example.data.SettingsRepository
@@ -56,6 +58,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -244,35 +247,106 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         _prankPanelOpen.value = false
     }
 
-    fun speakPrankLine(text: String) {
-        ttsManager.speak(text)
+    val customPrankLines: StateFlow<List<PrankLineItem>> = settings
+        .map { PrankCatalog.decodeCustomLines(it.customPrankLinesJson) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    fun addCustomPrankLine(label: String, text: String, category: String) {
+        val cleanText = text.trim()
+        if (cleanText.isBlank()) return
+        val cleanLabel = label.trim().ifBlank { cleanText.take(18) }
+        val current = PrankCatalog.decodeCustomLines(settings.value.customPrankLinesJson)
+        val updated = listOf(
+            PrankLineItem(
+                label = cleanLabel,
+                text = cleanText,
+                category = category,
+                isCustom = true
+            )
+        ) + current
+        viewModelScope.launch {
+            settingsRepo.setCustomPrankLinesJson(PrankCatalog.encodeCustomLines(updated))
+            if (_floatingTtsBarActive.value) {
+                pushFloatingTtsOverlay(customLine = "", updatedCustomLines = updated)
+            }
+        }
     }
 
-    fun speakPrankOnSpeaker(text: String) {
-        ttsManager.speak(text, forceSpeakerStream = true)
+    fun deleteCustomPrankLine(id: String) {
+        val current = PrankCatalog.decodeCustomLines(settings.value.customPrankLinesJson)
+        val updated = current.filterNot { it.id == id }
+        viewModelScope.launch {
+            settingsRepo.setCustomPrankLinesJson(PrankCatalog.encodeCustomLines(updated))
+            if (_floatingTtsBarActive.value) {
+                pushFloatingTtsOverlay(customLine = "", updatedCustomLines = updated)
+            }
+        }
+    }
+
+    fun setPrankVoicePreset(presetId: String) {
+        viewModelScope.launch {
+            settingsRepo.setPrankVoicePresetId(presetId)
+        }
+    }
+
+    fun speakPrankLine(text: String, useSelectedPreset: Boolean = true) {
+        val preset = if (useSelectedPreset) PrankCatalog.presetById(settings.value.prankVoicePresetId) else null
+        ttsManager.speak(
+            text = text,
+            overrideRate = preset?.rate,
+            overridePitch = preset?.pitch
+        )
+    }
+
+    fun speakPrankOnSpeaker(text: String, useSelectedPreset: Boolean = true) {
+        val preset = if (useSelectedPreset) PrankCatalog.presetById(settings.value.prankVoicePresetId) else null
+        ttsManager.speak(
+            text = text,
+            forceSpeakerStream = true,
+            overrideRate = preset?.rate,
+            overridePitch = preset?.pitch
+        )
+    }
+
+    private fun pushFloatingTtsOverlay(
+        customLine: String,
+        updatedCustomLines: List<PrankLineItem> = PrankCatalog.decodeCustomLines(settings.value.customPrankLinesJson)
+    ): Boolean {
+        val svc = AccessibilityBridge.getService() ?: return false
+        val quickLines = buildList {
+            updatedCustomLines.forEach { add("★ ${it.label}" to it.text) }
+            PrankCatalog.builtInLines.take(10).forEach { add(it.label to it.text) }
+        }
+        svc.showFloatingTtsOverlay(
+            customLine = customLine.trim(),
+            quickLines = quickLines,
+            onSpeak = { line ->
+                val preset = PrankCatalog.presetById(settings.value.prankVoicePresetId)
+                ttsManager.speak(
+                    text = line,
+                    forceSpeakerStream = true,
+                    overrideRate = preset.rate,
+                    overridePitch = preset.pitch
+                )
+            },
+            onStopVoice = { ttsManager.stop() },
+            onClosed = { _floatingTtsBarActive.value = false }
+        )
+        return true
     }
 
     fun showFloatingTtsOverlay(customLine: String): Result<String> {
-        val svc = AccessibilityBridge.getService()
-            ?: return Result.failure(
+        if (!pushFloatingTtsOverlay(customLine)) {
+            return Result.failure(
                 IllegalStateException(
                     AccessibilityBridge.describeMissingOrUnbound(appContext, "Mini-bara TTS peste apel")
                 )
             )
-        val quickLines = listOf(
-            "Vacanță" to "Alo! Ați câștigat o vacanță gratuită… până în bucătărie!",
-            "Răbdare 3%" to "Atenție! Nivelul de răbdare a scăzut critic la trei procente.",
-            "Moș Crăciun" to "Bună! Te sună Moș Crăciun să verifice dacă ai fost cuminte!",
-            "Zâmbește" to "Sistemul a detectat o persoană prea serioasă. Zâmbiți imediat!",
-            "3-2-1 Farsă" to "Trei, doi, unu… Farsă activată!"
-        )
-        svc.showFloatingTtsOverlay(
-            customLine = customLine.trim(),
-            quickLines = quickLines,
-            onSpeak = { line -> ttsManager.speak(line, forceSpeakerStream = true) },
-            onStopVoice = { ttsManager.stop() },
-            onClosed = { _floatingTtsBarActive.value = false }
-        )
+        }
         _floatingTtsBarActive.value = true
         return Result.success("Mini-bara TTS este activă! Trage-o unde vrei, pune apelul pe DIFUZOR și apasă o replică.")
     }

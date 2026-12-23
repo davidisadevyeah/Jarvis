@@ -39,7 +39,9 @@ data class JarvisSettings(
     val fallbackProvider: FallbackProvider = FallbackProvider.AUTO_POLLINATIONS,
     val fallbackEndpoint: String = "",
     val fallbackModel: String = "",
-    val fallbackApiKey: String = ""
+    val fallbackApiKey: String = "",
+    val customPrankLinesJson: String = "",
+    val prankVoicePresetId: String = "normal"
 )
 
 class SettingsRepository(private val context: Context) {
@@ -65,6 +67,8 @@ class SettingsRepository(private val context: Context) {
         val FALLBACK_ENDPOINT = stringPreferencesKey("fallback_endpoint")
         val FALLBACK_MODEL = stringPreferencesKey("fallback_model")
         val FALLBACK_API_KEY = stringPreferencesKey("fallback_api_key")
+        val CUSTOM_PRANK_LINES_JSON = stringPreferencesKey("custom_prank_lines_json")
+        val PRANK_VOICE_PRESET_ID = stringPreferencesKey("prank_voice_preset_id")
     }
 
     val settingsFlow: Flow<JarvisSettings> = context.settingsDataStore.data.map { prefs ->
@@ -89,7 +93,9 @@ class SettingsRepository(private val context: Context) {
             fallbackProvider = FallbackProvider.fromId(prefs[Keys.FALLBACK_PROVIDER] ?: FallbackProvider.AUTO_POLLINATIONS.id),
             fallbackEndpoint = prefs[Keys.FALLBACK_ENDPOINT] ?: "",
             fallbackModel = prefs[Keys.FALLBACK_MODEL] ?: "",
-            fallbackApiKey = prefs[Keys.FALLBACK_API_KEY] ?: ""
+            fallbackApiKey = prefs[Keys.FALLBACK_API_KEY] ?: "",
+            customPrankLinesJson = prefs[Keys.CUSTOM_PRANK_LINES_JSON] ?: "",
+            prankVoicePresetId = prefs[Keys.PRANK_VOICE_PRESET_ID] ?: "normal"
         )
     }
 
@@ -176,5 +182,13 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setFallbackApiKey(apiKey: String) {
         context.settingsDataStore.edit { it[Keys.FALLBACK_API_KEY] = apiKey.trim() }
+    }
+
+    suspend fun setCustomPrankLinesJson(json: String) {
+        context.settingsDataStore.edit { it[Keys.CUSTOM_PRANK_LINES_JSON] = json }
+    }
+
+    suspend fun setPrankVoicePresetId(presetId: String) {
+        context.settingsDataStore.edit { it[Keys.PRANK_VOICE_PRESET_ID] = presetId }
     }
 }

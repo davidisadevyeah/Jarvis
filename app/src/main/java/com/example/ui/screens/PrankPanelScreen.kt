@@ -29,17 +29,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Coffee
-import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhoneCallback
 import androidx.compose.material.icons.rounded.PhoneInTalk
-import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.SentimentVerySatisfied
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -78,7 +71,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class ActivePrankOverlay {
-    NONE, FAKE_CALL, FAKE_UPDATE, COFFEE_BREAK
+    NONE, FAKE_CALL, FAKE_UPDATE, COFFEE_BREAK, CRACKED_SCREEN, LOW_BATTERY, LIE_DETECTOR
 }
 
 @Composable
@@ -90,6 +83,8 @@ fun PrankPanelScreen(
     val context = LocalContext.current
     val colors = JarvisTokens.colors
     val scope = rememberCoroutineScope()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val customLines by viewModel.customPrankLines.collectAsStateWithLifecycle()
     val floatingTtsActive by viewModel.floatingTtsBarActive.collectAsStateWithLifecycle()
     var overlayError by remember { mutableStateOf<String?>(null) }
 
@@ -107,14 +102,15 @@ fun PrankPanelScreen(
         mutableStateOf("Alo! Te sun de la sediul central al farselor. Ai fost prins cu zâmbetul pe buze!")
     }
 
-    // Stare Replici TTS
+    // Text replică nouă (folosit și în bara plutitoare)
     var customPrankLine by remember { mutableStateOf("") }
 
-    // Stare overlay-uri active și countdown 3-2-1
+    // Stare overlay-uri, countdown 3-2-1 și notificare fantomă
     var activeOverlay by remember { mutableStateOf(ActivePrankOverlay.NONE) }
     var countdownSeconds by remember { mutableIntStateOf(0) }
     var countdownLabel by remember { mutableStateOf("") }
     var countdownJob by remember { mutableStateOf<Job?>(null) }
+    var ghostNotifJob by remember { mutableStateOf<Job?>(null) }
 
     fun cancelCountdown() {
         countdownJob?.cancel()
@@ -150,10 +146,20 @@ fun PrankPanelScreen(
         }
     }
 
+    fun scheduleGhostNotification(seconds: Int) {
+        ghostNotifJob?.cancel()
+        viewModel.showStatusMessage("Notificarea fantomă sună și vibrează peste ${seconds}s!")
+        ghostNotifJob = scope.launch {
+            delay(seconds * 1000L)
+            PrankEffectsHelper.playGhostNotificationChime(context)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             cancelCountdown()
-            PrankEffectsHelper.stopIncomingCallRing(context)
+            ghostNotifJob?.cancel()
+            PrankEffectsHelper.stopAllEffects(context)
         }
     }
 
@@ -178,9 +184,7 @@ fun PrankPanelScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(listOf(colors.backdropTop, colors.backdropBottom))
-            )
+            .background(Brush.verticalGradient(listOf(colors.backdropTop, colors.backdropBottom)))
             .testTag("prank_panel_screen")
     ) {
         Column(
@@ -213,7 +217,7 @@ fun PrankPanelScreen(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Apel privat #31# • Apel fals • Replici vocale • Glume",
+                            text = "Apel privat • Bara TTS • Voce • Replicile tale • Glume",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary
                         )
@@ -222,7 +226,8 @@ fun PrankPanelScreen(
                 Surface(
                     onClick = {
                         cancelCountdown()
-                        PrankEffectsHelper.stopIncomingCallRing(context)
+                        ghostNotifJob?.cancel()
+                        PrankEffectsHelper.stopAllEffects(context)
                         onClose()
                     },
                     shape = CircleShape,
@@ -244,7 +249,7 @@ fun PrankPanelScreen(
                     .fillMaxWidth()
                     .widthIn(max = 680.dp)
                     .padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(bottom = 32.dp),
+                contentPadding = PaddingValues(bottom = 36.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // 1. Apel cu Număr Privat (#31#)
@@ -269,8 +274,6 @@ fun PrankPanelScreen(
                             color = colors.textSecondary
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-
-                        // Selector prefix GSM
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.horizontalScroll(rememberScrollState())
@@ -289,16 +292,11 @@ fun PrankPanelScreen(
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (active) colors.accent else colors.textPrimary
-                                        )
+                                        Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) colors.accent else colors.textPrimary)
                                     }
                                 }
                             }
                         }
-
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedTextField(
                             value = privateNumber,
@@ -314,7 +312,6 @@ fun PrankPanelScreen(
                                 .fillMaxWidth()
                                 .testTag("private_number_input")
                         )
-
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -336,12 +333,10 @@ fun PrankPanelScreen(
                                 )
                             )
                         }
-
                         privateError?.let { err ->
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(text = err, style = MaterialTheme.typography.bodySmall, color = colors.statusError)
                         }
-
                         Spacer(modifier = Modifier.height(10.dp))
                         Button(
                             onClick = {
@@ -357,12 +352,8 @@ fun PrankPanelScreen(
                                     speakEach = true
                                 ) {
                                     PhoneActions.openPrivateDialer(context, target, selectedPrefix)
-                                        .onSuccess {
-                                            viewModel.showStatusMessage("Apelator privat deschis: $selectedPrefix$target")
-                                        }
-                                        .onFailure {
-                                            privateError = it.localizedMessage ?: "Nu am putut deschide apelatorul."
-                                        }
+                                        .onSuccess { viewModel.showStatusMessage("Apelator privat deschis: $selectedPrefix$target") }
+                                        .onFailure { privateError = it.localizedMessage ?: "Nu am putut deschide apelatorul." }
                                 }
                             },
                             modifier = Modifier
@@ -378,7 +369,7 @@ fun PrankPanelScreen(
                     }
                 }
 
-                // 1b. Apel real + TTS pe DIFUZOR (Mini-bară plutitoare peste apel)
+                // 2. Apel real + TTS pe DIFUZOR (Mini-bară plutitoare peste apel)
                 item {
                     GlassCard(modifier = Modifier.fillMaxWidth(), strongBorder = floatingTtsActive) {
                         Row(
@@ -389,11 +380,7 @@ fun PrankPanelScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Rounded.PhoneInTalk, contentDescription = null, tint = colors.accent)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Apel + TTS pe Difuzor",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.textPrimary
-                                )
+                                Text("Apel + TTS pe Difuzor", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                             }
                             StatusPill(
                                 label = if (floatingTtsActive) "ACTIVĂ" else "OPRITĂ",
@@ -403,7 +390,7 @@ fun PrankPanelScreen(
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Afișează o mini-bară mutabilă peste ecranul de apel. Sună normal sau cu $selectedPrefix, pune apelul pe DIFUZOR și apasă o replică — microfonul preia vocea lui JARVIS. (Android nu permite injectarea directă pe linia SIM.)",
+                            text = "Afișează mini-bara mutabilă cu replicile tale salvate (★) și vocea TTS selectată. Pune apelul pe DIFUZOR — microfonul preia vocea lui JARVIS. (Android nu permite injectarea directă pe linia SIM.)",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -412,10 +399,7 @@ fun PrankPanelScreen(
                             Text(text = err, style = MaterialTheme.typography.bodySmall, color = colors.statusError)
                         }
                         Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
                                     if (floatingTtsActive) {
@@ -427,9 +411,7 @@ fun PrankPanelScreen(
                                                 overlayError = null
                                                 viewModel.showStatusMessage(msg)
                                             }
-                                            .onFailure { err ->
-                                                overlayError = err.localizedMessage
-                                            }
+                                            .onFailure { err -> overlayError = err.localizedMessage }
                                     }
                                 },
                                 modifier = Modifier
@@ -458,9 +440,7 @@ fun PrankPanelScreen(
                                             PhoneActions.openPrivateDialer(context, target, selectedPrefix)
                                                 .onFailure { err -> overlayError = err.localizedMessage }
                                         }
-                                        .onFailure { err ->
-                                            overlayError = err.localizedMessage
-                                        }
+                                        .onFailure { err -> overlayError = err.localizedMessage }
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -475,9 +455,7 @@ fun PrankPanelScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             OutlinedButton(
                                 onClick = { viewModel.openAccessibilitySettings() },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                 border = BorderStroke(1.dp, colors.glassBorder)
                             ) {
                                 Text("Deschide Accesibilitate", color = colors.textPrimary)
@@ -486,7 +464,35 @@ fun PrankPanelScreen(
                     }
                 }
 
-                // 2. Apel Farsă Simulat (Fake Incoming Call)
+                // 3. Modificator Voce + Adaugă Replici Proprii + Soundboard Categorizat
+                item {
+                    PrankSoundboardCard(
+                        customLines = customLines,
+                        selectedVoicePresetId = settings.prankVoicePresetId,
+                        customInputText = customPrankLine,
+                        onCustomInputChange = { customPrankLine = it },
+                        useCountdown321 = useCountdown321,
+                        onSelectVoicePreset = { viewModel.setPrankVoicePreset(it) },
+                        onAddCustomLine = { label, text, cat ->
+                            viewModel.addCustomPrankLine(label, text, cat)
+                        },
+                        onDeleteCustomLine = { id -> viewModel.deleteCustomPrankLine(id) },
+                        onSpeakLine = { viewModel.speakPrankLine(it) },
+                        onSpeakWithCountdown = { text ->
+                            startCountdown(
+                                seconds = if (useCountdown321) 3 else 0,
+                                label = "JARVIS rostește replica în…",
+                                speakEach = false
+                            ) {
+                                viewModel.speakPrankLine(text)
+                            }
+                        },
+                        onStopVoice = { viewModel.stopSpeaking() },
+                        onStatusMessage = { viewModel.showStatusMessage(it) }
+                    )
+                }
+
+                // 4. Apel Farsă Simulat (Fake Incoming Call)
                 item {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -496,22 +502,22 @@ fun PrankPanelScreen(
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Pornește un ecran fals de apel intrat cu sonerie și vibrație reale, plus replică rostită de JARVIS când cineva răspunde.",
+                            text = "Pornește un ecran fals de apel intrat cu sonerie și vibrație reale, plus replică rostită când cineva răspunde.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-
-                        // Preset apelant
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.horizontalScroll(rememberScrollState())
                         ) {
                             listOf(
                                 "Șeful" to "Număr Privat",
-                                "Poliția Farselor" to "Apel Oficial Glumă",
+                                "Curierul" to "Colet misterios",
+                                "Pizza Express" to "Comanda #99",
                                 "Moș Crăciun" to "Polul Nord",
-                                "Număr Necunoscut" to "Ascuns",
+                                "Poliția Farselor" to "Apel Glumă",
+                                "Directorul" to "Birou Etaj 3",
                                 "NASA" to "Houston, TX"
                             ).forEach { (name, sub) ->
                                 val selected = fakeCallerName == name
@@ -531,7 +537,6 @@ fun PrankPanelScreen(
                                 }
                             }
                         }
-
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedTextField(
                             value = fakeCallerName,
@@ -550,7 +555,6 @@ fun PrankPanelScreen(
                             colors = fieldColors,
                             modifier = Modifier.fillMaxWidth()
                         )
-
                         Spacer(modifier = Modifier.height(10.dp))
                         Text("Întârziere înainte să sune", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
                         Spacer(modifier = Modifier.height(6.dp))
@@ -573,7 +577,6 @@ fun PrankPanelScreen(
                                 }
                             }
                         }
-
                         Spacer(modifier = Modifier.height(12.dp))
                         Button(
                             onClick = {
@@ -601,173 +604,16 @@ fun PrankPanelScreen(
                     }
                 }
 
-                // 3. Replici Vocale Farsă (Soundboard TTS)
+                // 5. Efecte Sunet/Vibrație, Notificare Fantomă & Ecrane Glumă
                 item {
-                    GlassCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = colors.accent)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Replici Vocale Farsă", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                            }
-                            Surface(
-                                onClick = { viewModel.stopSpeaking() },
-                                shape = CircleShape,
-                                color = colors.glassSurfaceSubtle,
-                                border = BorderStroke(1.dp, colors.glassBorder),
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.Stop, contentDescription = "Oprește vocea", tint = colors.statusError, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        val lines = listOf(
-                            "Alo! Ați câștigat o vacanță gratuită… până în bucătărie!",
-                            "Atenție! Nivelul de răbdare a scăzut critic la trei procente.",
-                            "Sistemul a detectat o persoană mult prea serioasă. Zâmbiți imediat!",
-                            "Bună! Te sună Moș Crăciun să verifice dacă ai fost cuminte anul acesta!",
-                            "Trei, doi, unu… Farsă activată! Nu te panica!"
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            lines.forEach { line ->
-                                OutlinedButton(
-                                    onClick = { viewModel.speakPrankLine(line) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp),
-                                    border = BorderStroke(1.dp, colors.glassBorder)
-                                ) {
-                                    Icon(Icons.Rounded.VolumeUp, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = line,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.textPrimary,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = customPrankLine,
-                            onValueChange = { customPrankLine = it },
-                            label = { Text("Scrie o replică proprie pentru JARVIS") },
-                            maxLines = 2,
-                            colors = fieldColors,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(
-                            onClick = {
-                                val text = customPrankLine.trim()
-                                if (text.isNotBlank()) {
-                                    startCountdown(
-                                        seconds = if (useCountdown321) 3 else 0,
-                                        label = "JARVIS rostește replica în…",
-                                        speakEach = false
-                                    ) {
-                                        viewModel.speakPrankLine(text)
-                                    }
-                                }
-                            },
-                            enabled = customPrankLine.isNotBlank(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
-                        ) {
-                            Text("Rostește acum${if (useCountdown321) " (cu 3-2-1)" else ""}", color = MaterialTheme.colorScheme.onPrimary)
-                        }
-                    }
-                }
-
-                // 4. Efecte Audio, Vibrație & Ecrane Glumă
-                item {
-                    GlassCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = colors.accent)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Efecte & Ecrane Glumă", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            OutlinedButton(
-                                onClick = { PrankEffectsHelper.playRadarBeep() },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp),
-                                border = BorderStroke(1.dp, colors.glassBorder)
-                            ) {
-                                Text("Radar", color = colors.textPrimary)
-                            }
-                            OutlinedButton(
-                                onClick = { PrankEffectsHelper.playSystemAlert() },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp),
-                                border = BorderStroke(1.dp, colors.glassBorder)
-                            ) {
-                                Text("Alertă", color = colors.textPrimary)
-                            }
-                            OutlinedButton(
-                                onClick = { PrankEffectsHelper.vibratePulse(context) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp),
-                                border = BorderStroke(1.dp, colors.glassBorder)
-                            ) {
-                                Icon(Icons.Rounded.Vibration, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.accent)
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Vib", color = colors.textPrimary)
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Button(
-                                onClick = { activeOverlay = ActivePrankOverlay.FAKE_UPDATE },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("launch_fake_update_button"),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent.copy(alpha = 0.22f))
-                            ) {
-                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.accent)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Update 99%", color = colors.accent)
-                            }
-                            Button(
-                                onClick = { activeOverlay = ActivePrankOverlay.COFFEE_BREAK },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("launch_coffee_overlay_button"),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.statusWarning.copy(alpha = 0.22f))
-                            ) {
-                                Icon(Icons.Rounded.Coffee, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.statusWarning)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Pauză Cafea", color = colors.statusWarning)
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Toate farsele sunt inofensive și locale. Apasă butonul Înapoi sau „Oprește gluma” pentru ieșire imediată.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted
-                        )
-                    }
+                    PrankEffectsCard(
+                        onLaunchFakeUpdate = { activeOverlay = ActivePrankOverlay.FAKE_UPDATE },
+                        onLaunchCoffeeBreak = { activeOverlay = ActivePrankOverlay.COFFEE_BREAK },
+                        onLaunchCrackedScreen = { activeOverlay = ActivePrankOverlay.CRACKED_SCREEN },
+                        onLaunchLowBattery = { activeOverlay = ActivePrankOverlay.LOW_BATTERY },
+                        onLaunchLieDetector = { activeOverlay = ActivePrankOverlay.LIE_DETECTOR },
+                        onScheduleGhostNotification = { seconds -> scheduleGhostNotification(seconds) }
+                    )
                 }
             }
         }
@@ -793,6 +639,16 @@ fun PrankPanelScreen(
                 onDismiss = { activeOverlay = ActivePrankOverlay.NONE }
             )
             ActivePrankOverlay.COFFEE_BREAK -> FakeCoffeeBreakOverlay(
+                onDismiss = { activeOverlay = ActivePrankOverlay.NONE }
+            )
+            ActivePrankOverlay.CRACKED_SCREEN -> FakeCrackedScreenOverlay(
+                onDismiss = { activeOverlay = ActivePrankOverlay.NONE }
+            )
+            ActivePrankOverlay.LOW_BATTERY -> FakeLowBatteryOverlay(
+                onDismiss = { activeOverlay = ActivePrankOverlay.NONE }
+            )
+            ActivePrankOverlay.LIE_DETECTOR -> FakeLieDetectorOverlay(
+                onSpeak = { viewModel.speakPrankLine(it) },
                 onDismiss = { activeOverlay = ActivePrankOverlay.NONE }
             )
             ActivePrankOverlay.NONE -> Unit

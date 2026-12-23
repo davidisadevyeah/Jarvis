@@ -151,14 +151,15 @@ object FloatingTtsBarHelper {
         }
 
         allChips.forEachIndexed { idx, (label, spoken) ->
+            val isHighlighted = (idx == 0 && customLine.isNotBlank()) || label.startsWith("★ ")
             val chipBg = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(14).toFloat()
                 setColor(
-                    if (idx == 0 && customLine.isNotBlank()) Color.argb(215, 0, 165, 205)
+                    if (isHighlighted) Color.argb(218, 0, 152, 198)
                     else Color.argb(195, 20, 44, 68)
                 )
-                setStroke(dp(1), Color.argb(170, 0, 229, 255))
+                setStroke(dp(1), Color.argb(180, 0, 229, 255))
             }
             val btn = TextView(context).apply {
                 text = label
