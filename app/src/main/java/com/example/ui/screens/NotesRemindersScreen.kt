@@ -59,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.NoteEntity
 import com.example.data.ReminderEntity
 import com.example.security.BiometricAuthHelper
+import com.example.security.findFragmentActivity
 import com.example.ui.JarvisViewModel
 import com.example.ui.components.BiometricLockedCard
 import com.example.ui.components.GlassCard
@@ -75,7 +76,7 @@ fun NotesRemindersScreen(
 ) {
     val colors = JarvisTokens.colors
     val context = LocalContext.current
-    val activity = context as? FragmentActivity
+    val activity = remember(context) { context.findFragmentActivity() }
     val notes by viewModel.notes.collectAsStateWithLifecycle()
     val reminders by viewModel.reminders.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -224,7 +225,8 @@ fun NotesRemindersScreen(
         FloatingActionButton(
             onClick = {
                 if (selectedTab == 1 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    runCatching { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                        .onFailure { showAddDialog = true }
                 } else {
                     showAddDialog = true
                 }

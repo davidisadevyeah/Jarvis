@@ -155,11 +155,17 @@ sealed class PendingAction(val id: String = UUID.randomUUID().toString()) {
     }
 
     data class EnableAccessibility(
-        val requestedActionLabel: String
+        val requestedActionLabel: String,
+        val needsRestart: Boolean = false
     ) : PendingAction() {
-        override val title: String = "Activează Accessibility"
+        override val title: String =
+            if (needsRestart) "Repornește Accessibility" else "Activează Accessibility"
         override val description: String =
-            "Pentru „$requestedActionLabel”, activează serviciul JARVIS în Setări → Accesibilitate → Aplicații instalate → JARVIS. Parolele nu sunt citite și nu sunt salvate."
+            if (needsRestart) {
+                "Android arată JARVIS Accessibility ca BIFAT, dar nu l-a conectat după actualizare. Pentru „$requestedActionLabel”, intră în Setări → Accesibilitate → Aplicații instalate → JARVIS, OPREȘTE-L și REPORNEȘTE-L o dată. (Pe Samsung, dacă e gri, deschide Info aplicație → ⋮ → Permite setările restricționate.)"
+            } else {
+                "Pentru „$requestedActionLabel”, activează serviciul JARVIS în Setări → Accesibilitate → Aplicații instalate → JARVIS. Parolele nu sunt citite și nu sunt salvate."
+            }
     }
 
     data class SetTimer(

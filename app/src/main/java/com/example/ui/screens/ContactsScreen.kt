@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.security.BiometricAuthHelper
+import com.example.security.findFragmentActivity
 import com.example.system.ContactsHelper
 import com.example.system.DeviceContactEntry
 import com.example.system.RomanianTextUtils
@@ -65,7 +66,7 @@ fun ContactsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val activity = context as? FragmentActivity
+    val activity = remember(context) { context.findFragmentActivity() }
     val colors = JarvisTokens.colors
 
     var hasPermission by remember { mutableStateOf(ContactsHelper.hasContactsPermission(context)) }
@@ -166,7 +167,10 @@ fun ContactsScreen(
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 Button(
-                    onClick = { permissionLauncher.launch(Manifest.permission.READ_CONTACTS) },
+                    onClick = {
+                        runCatching { permissionLauncher.launch(Manifest.permission.READ_CONTACTS) }
+                            .onFailure { viewModel.showStatusMessage("Nu am putut cere permisiunea pentru contacte.") }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -225,7 +229,8 @@ fun ContactsScreen(
                         viewModel.onSelectContactFromDisambiguation(entry, purpose, body)
                     },
                     onRequestContactsPermission = {
-                        permissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                        runCatching { permissionLauncher.launch(Manifest.permission.READ_CONTACTS) }
+                            .onFailure { viewModel.showStatusMessage("Nu am putut cere permisiunea pentru contacte.") }
                     },
                     modifier = Modifier.padding(bottom = 10.dp)
                 )

@@ -78,7 +78,9 @@ object GamePilotController {
     ): Result<String> {
         val svc = AccessibilityBridge.getService()
             ?: return Result.failure(
-                IllegalStateException("Activează mai întâi serviciul JARVIS Accessibility din Setări.")
+                IllegalStateException(
+                    AccessibilityBridge.describeMissingOrUnbound(context, "Pilot Jocuri AI")
+                )
             )
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return Result.failure(

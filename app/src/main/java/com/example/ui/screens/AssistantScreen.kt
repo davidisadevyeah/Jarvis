@@ -77,6 +77,7 @@ import com.example.R
 import com.example.ai.AiConnectionStatus
 import com.example.data.ChatMessageEntity
 import com.example.security.BiometricAuthHelper
+import com.example.security.findFragmentActivity
 import com.example.ui.AiTurnState
 import com.example.ui.CoreVisualState
 import com.example.ui.JarvisViewModel
@@ -98,7 +99,7 @@ fun AssistantScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val activity = context as? FragmentActivity
+    val activity = remember(context) { context.findFragmentActivity() }
     val colors = JarvisTokens.colors
     val holiday = JarvisTokens.holiday
 
@@ -420,7 +421,10 @@ fun AssistantScreen(
                         }
                     }
                     Surface(
-                        onClick = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        onClick = {
+                            runCatching { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                                .onFailure { viewModel.showStatusMessage("Nu am putut cere permisiunea de microfon: ${it.localizedMessage}") }
+                        },
                         shape = RoundedCornerShape(12.dp),
                         color = colors.accent,
                         modifier = Modifier
@@ -570,7 +574,8 @@ fun AssistantScreen(
                     viewModel.onSelectContactFromDisambiguation(entry, purpose, body)
                 },
                 onRequestContactsPermission = {
-                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    runCatching { contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS) }
+                        .onFailure { viewModel.showStatusMessage("Nu am putut cere permisiunea pentru contacte: ${it.localizedMessage}") }
                 },
                 modifier = Modifier
                     .widthIn(max = 680.dp)

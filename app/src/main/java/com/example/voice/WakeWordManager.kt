@@ -86,7 +86,7 @@ object WakeWordBridge {
         val nativeLoaded = try {
             System.loadLibrary("sherpa-onnx-jni")
             true
-        } catch (_: UnsatisfiedLinkError) {
+        } catch (_: Throwable) {
             false
         }
         return SherpaModelStatus(

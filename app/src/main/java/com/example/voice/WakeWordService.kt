@@ -73,10 +73,10 @@ class WakeWordService : Service() {
                 0
             }
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
-        } catch (e: Exception) {
-            Log.e(TAG, "Eroare la pornirea serviciului foreground de microfon", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Eroare la pornirea serviciului foreground de microfon", t)
             WakeWordBridge.emitError(
-                "Android a blocat pornirea ascultării în fundal: ${e.localizedMessage ?: "eroare de permisiune"}."
+                "Android a blocat pornirea ascultării în fundal: ${t.localizedMessage ?: t.javaClass.simpleName}."
             )
             WakeWordBridge.setServiceRunning(false)
             stopSelf()
@@ -124,8 +124,8 @@ class WakeWordService : Service() {
         destroyRecognizer()
         val sr = try {
             SpeechRecognizer.createSpeechRecognizer(applicationContext)
-        } catch (e: Exception) {
-            Log.e(TAG, "Nu s-a putut crea SpeechRecognizer", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Nu s-a putut crea SpeechRecognizer", t)
             WakeWordBridge.emitError("Nu s-a putut inițializa motorul vocal local.")
             stopSelfCleanly()
             return
@@ -186,8 +186,8 @@ class WakeWordService : Service() {
         }
         try {
             sr.startListening(intent)
-        } catch (e: Exception) {
-            Log.w(TAG, "Eroare startListening wake-word", e)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Eroare startListening wake-word", t)
             scheduleRestart(2800L)
         }
     }
@@ -222,12 +222,7 @@ class WakeWordService : Service() {
         destroyRecognizer()
         WakeWordBridge.setServiceRunning(false)
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-            } else {
-                @Suppress("DEPRECATION")
-                stopForeground(true)
-            }
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
         stopSelf()
     }
@@ -305,7 +300,14 @@ class WakeWordService : Service() {
             val intent = Intent(context, WakeWordService::class.java).apply {
                 putExtra(EXTRA_PHRASE, phrase.trim().ifBlank { "Vasea" })
             }
-            ContextCompat.startForegroundService(context, intent)
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (t: Throwable) {
+                throw IllegalStateException(
+                    "Android a refuzat pornirea serviciului microfon: ${t.localizedMessage ?: t.javaClass.simpleName}",
+                    t
+                )
+            }
         }.onFailure { err ->
             Log.e(TAG, "Nu s-a putut porni WakeWordService", err)
             WakeWordBridge.emitError(

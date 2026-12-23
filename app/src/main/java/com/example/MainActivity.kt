@@ -52,6 +52,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
+import com.example.system.CrashLogger
 import com.example.ui.JarvisViewModel
 import com.example.ui.components.JarvisHudBackground
 import com.example.ui.screens.AssistantScreen
@@ -80,6 +81,7 @@ private enum class JarvisDestination(
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLogger.install(this)
 
         // PASUL 1 (obligatoriu): configurăm App Check cu intent-ul de lansare înainte de UI sau ViewModels
         configureAppCheck(this, intent)

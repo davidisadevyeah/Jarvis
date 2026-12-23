@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.accessibility.AccessibilityBridge
+import com.example.accessibility.AccessibilityStatus
 import com.example.accessibility.GamePilotController
 import com.example.accessibility.GamePilotState
 import com.example.accessibility.GlobalControlAction
@@ -204,11 +205,24 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun getAccessibilityStatus(): AccessibilityStatus = AccessibilityBridge.getStatus(appContext)
+
     fun isAccessibilityEnabled(): Boolean = AccessibilityBridge.isServiceActive(appContext)
 
     fun openAccessibilitySettings() {
         AccessibilityBridge.openAccessibilitySettings(appContext)
     }
+
+    private fun buildAccessibilityPending(actionLabel: String): PendingAction.EnableAccessibility {
+        val status = AccessibilityBridge.getStatus(appContext)
+        return PendingAction.EnableAccessibility(
+            requestedActionLabel = actionLabel,
+            needsRestart = status == AccessibilityStatus.ENABLED_NOT_BOUND
+        )
+    }
+
+    private fun accessibilityNoticeMessage(actionLabel: String): String =
+        AccessibilityBridge.describeMissingOrUnbound(appContext, actionLabel)
 
     private val _liveCameraOpen = MutableStateFlow(false)
     val liveCameraOpen: StateFlow<Boolean> = _liveCameraOpen.asStateFlow()
@@ -409,7 +423,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun queueGamePilotForApp(app: ResolvedApp) {
         if (AccessibilityBridge.getService() == null) {
-            _pendingAction.value = PendingAction.EnableAccessibility("Pilot Jocuri AI (${app.label})")
+            _pendingAction.value = buildAccessibilityPending("Pilot Jocuri AI (${app.label})")
         } else {
             _pendingAction.value = PendingAction.StartGamePilot(app = app, gameLabel = app.label)
         }
@@ -417,7 +431,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun queueGamePilotCurrentScreen() {
         if (AccessibilityBridge.getService() == null) {
-            _pendingAction.value = PendingAction.EnableAccessibility("Pilot Jocuri AI")
+            _pendingAction.value = buildAccessibilityPending("Pilot Jocuri AI")
         } else {
             _pendingAction.value = PendingAction.StartGamePilot(app = null, gameLabel = "Jocul activ")
         }
@@ -807,8 +821,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     GlobalControlAction.valueOf(cmd.target.uppercase())
                 }.getOrNull() ?: return "Nu am recunoscut acțiunea de sistem solicitată."
                 if (AccessibilityBridge.getService() == null) {
-                    _pendingAction.value = PendingAction.EnableAccessibility(globalAction.labelRo)
-                    "Pentru „${globalAction.labelRo}” este nevoie să activezi serviciul JARVIS Accessibility din Setări."
+                    _pendingAction.value = buildAccessibilityPending(globalAction.labelRo)
+                    accessibilityNoticeMessage(globalAction.labelRo)
                 } else {
                     _pendingAction.value = PendingAction.GlobalSystemAction(globalAction)
                     "Am pregătit comanda „${globalAction.labelRo}”. Confirmă mai jos."
@@ -819,8 +833,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     SwipeDirection.valueOf(cmd.target.uppercase())
                 }.getOrNull() ?: SwipeDirection.DOWN
                 if (AccessibilityBridge.getService() == null) {
-                    _pendingAction.value = PendingAction.EnableAccessibility(direction.labelRo)
-                    "Pentru „${direction.labelRo}” este nevoie să activezi serviciul JARVIS Accessibility din Setări."
+                    _pendingAction.value = buildAccessibilityPending(direction.labelRo)
+                    accessibilityNoticeMessage(direction.labelRo)
                 } else {
                     _pendingAction.value = PendingAction.GestureSwipe(direction)
                     "Am pregătit gestul „${direction.labelRo}”. Confirmă mai jos."
@@ -830,8 +844,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 val label = cmd.target.trim()
                 if (label.isBlank()) return "Spune-mi pe ce buton sau text vrei să apăs."
                 if (AccessibilityBridge.getService() == null) {
-                    _pendingAction.value = PendingAction.EnableAccessibility("Apasă pe „$label”")
-                    "Pentru a apăsa pe „$label”, activează serviciul JARVIS Accessibility din Setări."
+                    _pendingAction.value = buildAccessibilityPending("Apasă pe „$label”")
+                    accessibilityNoticeMessage("Apasă pe „$label”")
                 } else {
                     _pendingAction.value = PendingAction.ClickOnScreen(label)
                     "Am pregătit apăsarea pe „$label”. Confirmă mai jos."
@@ -841,8 +855,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 val textToType = cmd.target.trim()
                 if (textToType.isBlank()) return "Spune-mi ce text vrei să scriu."
                 if (AccessibilityBridge.getService() == null) {
-                    _pendingAction.value = PendingAction.EnableAccessibility("Scrie text pe ecran")
-                    "Pentru a scrie text pe ecran, activează serviciul JARVIS Accessibility din Setări."
+                    _pendingAction.value = buildAccessibilityPending("Scrie text pe ecran")
+                    accessibilityNoticeMessage("Scrie text pe ecran")
                 } else {
                     _pendingAction.value = PendingAction.TypeOnScreen(textToType)
                     "Am pregătit introducerea textului „$textToType”. Confirmă mai jos."
@@ -850,8 +864,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
             "READ_SCREEN" -> {
                 if (AccessibilityBridge.getService() == null) {
-                    _pendingAction.value = PendingAction.EnableAccessibility("Citește ecranul")
-                    "Pentru a citi ecranul, activează serviciul JARVIS Accessibility din Setări."
+                    _pendingAction.value = buildAccessibilityPending("Citește ecranul")
+                    accessibilityNoticeMessage("Citește ecranul")
                 } else {
                     _pendingAction.value = PendingAction.ReadScreen
                     "Confirmă mai jos pentru a citi textul vizibil pe ecran."
@@ -911,8 +925,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
             "PLAY_GAME" -> {
                 if (AccessibilityBridge.getService() == null) {
-                    _pendingAction.value = PendingAction.EnableAccessibility("Pilot Jocuri AI")
-                    "Pentru ca AI-ul să joace jocuri pe ecran, activează mai întâi serviciul JARVIS Accessibility din Setări."
+                    _pendingAction.value = buildAccessibilityPending("Pilot Jocuri AI")
+                    accessibilityNoticeMessage("Pilot Jocuri AI")
                 } else if (cmd.target.isBlank()) {
                     _pendingAction.value = PendingAction.StartGamePilot(app = null, gameLabel = "Jocul activ", goal = cmd.body)
                     "Confirmă mai jos și treci imediat pe joc — preiau ecranul în 3 secunde!"
@@ -1060,7 +1074,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 is PendingAction.GlobalSystemAction -> {
                     val svc = AccessibilityBridge.getService()
                     if (svc == null) {
-                        "Serviciul JARVIS Accessibility nu este activ. Activează-l din Setări → Accesibilitate."
+                        accessibilityNoticeMessage(action.globalAction.labelRo)
                     } else {
                         svc.executeGlobalAction(action.globalAction).fold(
                             onSuccess = { it },
@@ -1071,7 +1085,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 is PendingAction.GestureSwipe -> {
                     val svc = AccessibilityBridge.getService()
                     if (svc == null) {
-                        "Serviciul JARVIS Accessibility nu este activ. Activează-l din Setări → Accesibilitate."
+                        accessibilityNoticeMessage(action.direction.labelRo)
                     } else {
                         svc.executeSwipe(action.direction).fold(
                             onSuccess = { it },
@@ -1082,7 +1096,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 is PendingAction.ClickOnScreen -> {
                     val svc = AccessibilityBridge.getService()
                     if (svc == null) {
-                        "Serviciul JARVIS Accessibility nu este activ. Activează-l din Setări → Accesibilitate."
+                        accessibilityNoticeMessage("Apasă pe „${action.targetText}”")
                     } else {
                         svc.clickNodeByText(action.targetText).fold(
                             onSuccess = { it },
@@ -1093,7 +1107,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 is PendingAction.TypeOnScreen -> {
                     val svc = AccessibilityBridge.getService()
                     if (svc == null) {
-                        "Serviciul JARVIS Accessibility nu este activ. Activează-l din Setări → Accesibilitate."
+                        accessibilityNoticeMessage("Scrie text pe ecran")
                     } else {
                         svc.typeIntoFocusedField(action.text).fold(
                             onSuccess = { it },
@@ -1104,7 +1118,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 is PendingAction.ReadScreen -> {
                     val svc = AccessibilityBridge.getService()
                     if (svc == null) {
-                        "Serviciul JARVIS Accessibility nu este activ. Activează-l din Setări → Accesibilitate."
+                        accessibilityNoticeMessage("Citește ecranul")
                     } else {
                         val readMsg = svc.readVisibleScreenText().fold(
                             onSuccess = { it },
@@ -1116,7 +1130,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 is PendingAction.EnableAccessibility -> {
                     AccessibilityBridge.openAccessibilitySettings(appContext)
-                    "Am deschis Setările de Accesibilitate. Găsește „Aplicații instalate → JARVIS” și activează comutatorul."
+                    if (action.needsRestart) {
+                        "Am deschis Accesibilitate. Oprește și repornește JARVIS o dată ca Android să reconecteze serviciul."
+                    } else {
+                        "Am deschis Setările de Accesibilitate. Găsește „Aplicații instalate → JARVIS” și activează comutatorul."
+                    }
                 }
                 is PendingAction.SetTimer -> {
                     PhoneActions.setTimer(appContext, action.durationSeconds, action.label).fold(

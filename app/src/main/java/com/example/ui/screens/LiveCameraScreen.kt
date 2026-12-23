@@ -140,13 +140,12 @@ fun LiveCameraScreen(
             PackageManager.PERMISSION_GRANTED
     }
 
-    LaunchedEffect(Unit) {
-        val needed = buildList {
-            if (!hasCameraPermission) add(Manifest.permission.CAMERA)
-            if (!hasMicPermission) add(Manifest.permission.RECORD_AUDIO)
-        }
-        if (needed.isNotEmpty()) {
-            permissionsLauncher.launch(needed.toTypedArray())
+    fun requestPermissionsSafely(perms: Array<String>) {
+        runCatching {
+            permissionsLauncher.launch(perms)
+        }.onFailure { err ->
+            Log.e(TAG, "Eroare la lansarea cererii de permisiuni cameră", err)
+            cameraError = "Nu am putut cere permisiunea: ${err.localizedMessage ?: "deschide Setări → Aplicații → JARVIS → Permisiuni."}"
         }
     }
 
@@ -155,19 +154,22 @@ fun LiveCameraScreen(
         onClose()
     }
 
-    fun captureCurrentFrame(maxSide: Int = 720): Bitmap? {
-        val raw = runCatching { previewViewRef?.bitmap }.getOrNull() ?: return null
+    fun captureCurrentFrame(maxSide: Int = 720): Bitmap? = try {
+        val raw = previewViewRef?.bitmap ?: return null
+        if (raw.isRecycled || raw.width <= 0 || raw.height <= 0) return null
         val largest = maxOf(raw.width, raw.height)
-        return if (largest > maxSide) {
+        if (largest > maxSide) {
             val scale = maxSide.toFloat() / largest.toFloat()
             val w = (raw.width * scale).roundToInt().coerceAtLeast(1)
             val h = (raw.height * scale).roundToInt().coerceAtLeast(1)
             val scaled = Bitmap.createScaledBitmap(raw, w, h, true)
-            if (scaled !== raw) raw.recycle()
-            scaled
+            if (scaled === raw) raw.copy(Bitmap.Config.ARGB_8888, false) else scaled
         } else {
-            raw
+            raw.copy(Bitmap.Config.ARGB_8888, false)
         }
+    } catch (t: Throwable) {
+        Log.w(TAG, "Eroare la captura cadrului din cameră", t)
+        null
     }
 
     // Conectăm rezultatele vocale live la analizorul camerei
@@ -186,29 +188,40 @@ fun LiveCameraScreen(
         val previewView = previewViewRef
         var boundProvider: ProcessCameraProvider? = null
         if (hasCameraPermission && previewView != null) {
-            val future = ProcessCameraProvider.getInstance(context)
-            future.addListener({
-                runCatching {
-                    val provider = future.get()
-                    boundProvider = provider
-                    provider.unbindAll()
-                    val preview = Preview.Builder().build().also {
-                        it.surfaceProvider = previewView.surfaceProvider
+            try {
+                val future = ProcessCameraProvider.getInstance(context)
+                future.addListener({
+                    try {
+                        val provider = future.get()
+                        boundProvider = provider
+                        provider.unbindAll()
+                        val preferred = CameraSelector.Builder()
+                            .requireLensFacing(lensFacing)
+                            .build()
+                        val selector = when {
+                            provider.hasCamera(preferred) -> preferred
+                            provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                            provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                            else -> throw IllegalStateException("Nu a fost detectată nicio cameră disponibilă.")
+                        }
+                        val preview = Preview.Builder().build().also {
+                            it.surfaceProvider = previewView.surfaceProvider
+                        }
+                        val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview)
+                        cameraRef = cam
+                        cameraError = null
+                        if (lensFacing != CameraSelector.LENS_FACING_BACK) {
+                            torchOn = false
+                        }
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "Eroare pornire CameraX", t)
+                        cameraError = "Nu am putut porni camera: ${t.localizedMessage ?: "eroare hardware"}"
                     }
-                    val selector = CameraSelector.Builder()
-                        .requireLensFacing(lensFacing)
-                        .build()
-                    val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview)
-                    cameraRef = cam
-                    cameraError = null
-                    if (lensFacing != CameraSelector.LENS_FACING_BACK) {
-                        torchOn = false
-                    }
-                }.onFailure { err ->
-                    Log.e(TAG, "Eroare pornire CameraX", err)
-                    cameraError = "Nu am putut porni camera: ${err.localizedMessage ?: "eroare hardware"}"
-                }
-            }, ContextCompat.getMainExecutor(context))
+                }, ContextCompat.getMainExecutor(context))
+            } catch (t: Throwable) {
+                Log.e(TAG, "Eroare inițializare ProcessCameraProvider", t)
+                cameraError = "Nu am putut inițializa camera: ${t.localizedMessage ?: "eroare sistem"}"
+            }
         }
         onDispose {
             runCatching {
@@ -298,7 +311,7 @@ fun LiveCameraScreen(
                         Spacer(modifier = Modifier.height(16.dp))
                         Button(
                             onClick = {
-                                permissionsLauncher.launch(
+                                requestPermissionsSafely(
                                     arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
                                 )
                             },
@@ -629,7 +642,7 @@ fun LiveCameraScreen(
                                 } else if (hasMicPermission) {
                                     viewModel.startLiveCameraVoiceTurn()
                                 } else {
-                                    permissionsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                                    requestPermissionsSafely(arrayOf(Manifest.permission.RECORD_AUDIO))
                                 }
                             }
                             .testTag("live_camera_mic_button"),

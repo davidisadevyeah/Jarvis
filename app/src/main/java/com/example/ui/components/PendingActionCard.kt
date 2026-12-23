@@ -241,6 +241,7 @@ fun PendingActionCard(
                     Text(
                         text = when {
                             action is PendingAction.RequestContactsPermission -> "Acordă acces"
+                            action is PendingAction.EnableAccessibility && action.needsRestart -> "Repornește"
                             action is PendingAction.EnableAccessibility -> "Deschide Setări"
                             requiresBiometric -> "Amprentă"
                             else -> "Confirmă"

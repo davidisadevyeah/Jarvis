@@ -34,7 +34,13 @@ class RomanianSpeechManager(
             return
         }
         stopListening()
-        val sr = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+        val sr = try {
+            SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+        } catch (t: Throwable) {
+            _isListening.value = false
+            onErrorMessage("Nu am putut inițializa recunoașterea vocală: ${t.localizedMessage ?: "eroare sistem"}")
+            return
+        }
         recognizer = sr
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
@@ -109,9 +115,9 @@ class RomanianSpeechManager(
         try {
             sr.startListening(intent)
             _isListening.value = true
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             _isListening.value = false
-            onErrorMessage("Nu am putut porni microfonul: ${e.localizedMessage ?: "eroare"}")
+            onErrorMessage("Nu am putut porni microfonul: ${t.localizedMessage ?: "eroare"}")
         }
     }
 

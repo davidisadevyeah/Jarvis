@@ -1,7 +1,9 @@
 package com.example.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -15,11 +17,13 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -28,7 +32,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
-import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
@@ -50,33 +53,86 @@ enum class SwipeDirection(val labelRo: String) {
     RIGHT("Glisează la dreapta")
 }
 
+enum class AccessibilityStatus {
+    CONNECTED,
+    ENABLED_NOT_BOUND,
+    DISABLED
+}
+
 object AccessibilityBridge {
-    private var serviceRef: WeakReference<JarvisAccessibilityService>? = null
+    private const val TAG = "AccessibilityBridge"
+
+    @Volatile
+    private var activeService: JarvisAccessibilityService? = null
 
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
     internal fun attach(service: JarvisAccessibilityService) {
-        serviceRef = WeakReference(service)
+        activeService = service
         _isConnected.value = true
+        Log.i(TAG, "JarvisAccessibilityService conectat.")
     }
 
     internal fun detach() {
-        serviceRef?.clear()
-        serviceRef = null
+        activeService = null
         _isConnected.value = false
+        Log.i(TAG, "JarvisAccessibilityService deconectat.")
     }
 
-    fun getService(): JarvisAccessibilityService? = serviceRef?.get()
+    fun getService(): JarvisAccessibilityService? = activeService
 
-    fun isServiceActive(context: Context): Boolean {
-        if (serviceRef?.get() != null) return true
-        val enabledServices = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-        return enabledServices.contains("${context.packageName}/${JarvisAccessibilityService::class.java.name}")
+    private fun isEnabledInSystem(context: Context): Boolean {
+        val targetPkg = context.packageName
+        val targetCls = JarvisAccessibilityService::class.java.name
+        val targetComponent = ComponentName(targetPkg, targetCls)
+
+        // 1. Verificăm lista de servicii active din AccessibilityManager
+        val fromManager = runCatching {
+            val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+            am?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                ?.any { info ->
+                    val si = info.resolveInfo?.serviceInfo ?: return@any false
+                    si.packageName == targetPkg && si.name == targetCls
+                } == true
+        }.getOrDefault(false)
+        if (fromManager) return true
+
+        // 2. Fallback: parsăm corect Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES (suportă și nume scurtate cu punct)
+        return runCatching {
+            val raw = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: return@runCatching false
+            raw.split(':').any { entry ->
+                val cn = ComponentName.unflattenFromString(entry.trim()) ?: return@any false
+                cn.packageName == targetPkg && (
+                    cn.className == targetCls ||
+                        cn.className == targetComponent.shortClassName ||
+                        cn.className.endsWith(".JarvisAccessibilityService")
+                    )
+            }
+        }.getOrDefault(false)
     }
+
+    fun getStatus(context: Context): AccessibilityStatus = when {
+        activeService != null -> AccessibilityStatus.CONNECTED
+        isEnabledInSystem(context) -> AccessibilityStatus.ENABLED_NOT_BOUND
+        else -> AccessibilityStatus.DISABLED
+    }
+
+    fun isServiceActive(context: Context): Boolean =
+        getStatus(context) != AccessibilityStatus.DISABLED
+
+    fun describeMissingOrUnbound(context: Context, actionLabel: String): String =
+        when (getStatus(context)) {
+            AccessibilityStatus.ENABLED_NOT_BOUND ->
+                "Serviciul JARVIS Accessibility apare BIFAT în Setări, dar Android nu l-a conectat încă (se întâmplă des după actualizarea APK-ului). Intră în Setări → Accesibilitate → Aplicații instalate → JARVIS, OPREȘTE-L și REPORNEȘTE-L o dată."
+            AccessibilityStatus.DISABLED ->
+                "Pentru „$actionLabel”, activează serviciul JARVIS în Setări → Accesibilitate → Aplicații instalate → JARVIS."
+            AccessibilityStatus.CONNECTED ->
+                "Serviciul JARVIS Accessibility este conectat."
+        }
 
     fun openAccessibilitySettings(context: Context) {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
@@ -95,6 +151,13 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         AccessibilityBridge.attach(this)
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        removeGamePilotOverlay()
+        GamePilotController.stop("Serviciul Accessibility a fost oprit de sistem.")
+        AccessibilityBridge.detach()
+        return super.onUnbind(intent)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

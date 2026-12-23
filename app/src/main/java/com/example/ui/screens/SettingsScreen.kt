@@ -75,10 +75,13 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.accessibility.AccessibilityStatus
 import com.example.ai.AiConnectionStatus
 import com.example.ai.FallbackProvider
 import com.example.security.BiometricAuthHelper
 import com.example.security.BiometricAvailability
+import com.example.security.findFragmentActivity
+import com.example.system.CrashLogger
 import com.example.system.PhoneActions
 import com.example.ui.JarvisViewModel
 import com.example.ui.components.GlassCard
@@ -94,11 +97,12 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val activity = context as? FragmentActivity
+    val activity = remember(context) { context.findFragmentActivity() }
     val clipboard = LocalClipboardManager.current
     val colors = JarvisTokens.colors
     val holiday = JarvisTokens.holiday
     var biometricStatus by remember { mutableStateOf(BiometricAuthHelper.checkAvailability(context)) }
+    var lastCrashReport by remember { mutableStateOf(CrashLogger.readLastCrash(context)) }
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val connectionStatus by viewModel.connectionStatus.collectAsStateWithLifecycle()
@@ -112,12 +116,39 @@ fun SettingsScreen(
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val accessibilityConnected by viewModel.accessibilityConnected.collectAsStateWithLifecycle()
     val gamePilotState by viewModel.gamePilotState.collectAsStateWithLifecycle()
-    var accessibilityEnabled by remember { mutableStateOf(viewModel.isAccessibilityEnabled()) }
+    var accessibilityStatus by remember { mutableStateOf(viewModel.getAccessibilityStatus()) }
+
+    fun readMicGranted(): Boolean = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+    fun readCameraGranted(): Boolean = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.CAMERA
+    ) == PackageManager.PERMISSION_GRANTED
+    fun readContactsGranted(): Boolean = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.READ_CONTACTS
+    ) == PackageManager.PERMISSION_GRANTED
+    fun readNotifGranted(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(
+            context, Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+
+    var hasMicPermission by remember { mutableStateOf(readMicGranted()) }
+    var hasCameraPermission by remember { mutableStateOf(readCameraGranted()) }
+    var hasContactsPermission by remember { mutableStateOf(readContactsGranted()) }
+    var hasNotifPermission by remember { mutableStateOf(readNotifGranted()) }
+    var pendingStartWakeAfterNotif by remember { mutableStateOf(false) }
+
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        accessibilityEnabled = viewModel.isAccessibilityEnabled()
+        accessibilityStatus = viewModel.getAccessibilityStatus()
         biometricStatus = BiometricAuthHelper.checkAvailability(context)
+        lastCrashReport = CrashLogger.readLastCrash(context)
+        hasMicPermission = readMicGranted()
+        hasCameraPermission = readCameraGranted()
+        hasContactsPermission = readContactsGranted()
+        hasNotifPermission = readNotifGranted()
     }
-    val isAccessibilityActive = accessibilityConnected || accessibilityEnabled
+    val effectiveAccessibilityStatus =
+        if (accessibilityConnected) AccessibilityStatus.CONNECTED else accessibilityStatus
     val diagnostics = remember(connectionStatus) { viewModel.readAppCheckDiagnostics() }
     var copiedToken by remember { mutableStateOf(false) }
 
@@ -128,37 +159,38 @@ fun SettingsScreen(
     var fallbackModelDraft by remember(settings.fallbackModel) { mutableStateOf(settings.fallbackModel) }
     var fallbackApiKeyDraft by remember(settings.fallbackApiKey) { mutableStateOf(settings.fallbackApiKey) }
 
-    val hasMicPermission = ContextCompat.checkSelfPermission(
-        context, Manifest.permission.RECORD_AUDIO
-    ) == PackageManager.PERMISSION_GRANTED
-    val hasCameraPermission = ContextCompat.checkSelfPermission(
-        context, Manifest.permission.CAMERA
-    ) == PackageManager.PERMISSION_GRANTED
-    val hasContactsPermission = ContextCompat.checkSelfPermission(
-        context, Manifest.permission.READ_CONTACTS
-    ) == PackageManager.PERMISSION_GRANTED
-    val hasNotifPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-        ContextCompat.checkSelfPermission(
-            context, Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-
     val cameraLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) {}
+    ) { granted ->
+        hasCameraPermission = granted || readCameraGranted()
+    }
 
     val micLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) viewModel.setBackgroundListening(true, hasMicPermission = true)
+        val ok = granted || readMicGranted()
+        hasMicPermission = ok
+        if (ok) {
+            viewModel.setBackgroundListening(true, hasMicPermission = true)
+        }
     }
 
     val contactsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { viewModel.refreshContactsIfPermitted() }
+    ) { granted ->
+        hasContactsPermission = granted || readContactsGranted()
+        viewModel.refreshContactsIfPermitted()
+    }
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) {}
+    ) { granted ->
+        hasNotifPermission = granted || readNotifGranted()
+        if (pendingStartWakeAfterNotif) {
+            pendingStartWakeAfterNotif = false
+            viewModel.setBackgroundListening(true, hasMicPermission = readMicGranted())
+        }
+    }
 
     // SAF OpenDocument pentru importarea fișierelor de model sherpa-onnx (zero permisiuni largi de stocare!)
     val sherpaFilePicker = rememberLauncherForActivityResult(
@@ -166,9 +198,11 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) {
             var fileName = "model.onnx"
-            context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (c.moveToFirst() && nameIdx >= 0) fileName = c.getString(nameIdx)
+            runCatching {
+                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (c.moveToFirst() && nameIdx >= 0) fileName = c.getString(nameIdx)
+                }
             }
             viewModel.importSherpaFile(uri, fileName)
         }
@@ -187,6 +221,63 @@ fun SettingsScreen(
                 title = "Setări Sistem",
                 subtitle = "Conexiune AI, voce românească, wake-word Vasea și permisiuni"
             )
+        }
+
+        // 0. Raport ultimul crash (afișat doar dacă a avut loc o eroare anterioară)
+        lastCrashReport?.let { report ->
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth(), strongBorder = true) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Ultimul crash detectat",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.statusError
+                        )
+                        StatusPill(label = "RAPORT", dotColor = colors.statusError)
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = report.lineSequence().take(10).joinToString("\n"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(report))
+                                viewModel.showStatusMessage("Raportul de crash a fost copiat.")
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("copy_crash_report_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Copiază raportul", color = MaterialTheme.colorScheme.onPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                CrashLogger.clearLastCrash(context)
+                                lastCrashReport = null
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            border = BorderStroke(1.dp, colors.glassBorder)
+                        ) {
+                            Text("Șterge", color = colors.textSecondary)
+                        }
+                    }
+                }
+            }
         }
 
         // 1. Conexiune AI Gemini
@@ -681,7 +772,7 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("accessibility_settings_card"),
-                strongBorder = isAccessibilityActive
+                strongBorder = effectiveAccessibilityStatus == AccessibilityStatus.CONNECTED
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -699,10 +790,34 @@ fun SettingsScreen(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     StatusPill(
-                        label = if (isAccessibilityActive) "ACTIV" else "INACTIV",
-                        dotColor = if (isAccessibilityActive) colors.statusOnline else colors.statusWarning,
-                        pulsing = isAccessibilityActive
+                        label = when (effectiveAccessibilityStatus) {
+                            AccessibilityStatus.CONNECTED -> "CONECTAT"
+                            AccessibilityStatus.ENABLED_NOT_BOUND -> "REPORNEȘTE"
+                            AccessibilityStatus.DISABLED -> "INACTIV"
+                        },
+                        dotColor = when (effectiveAccessibilityStatus) {
+                            AccessibilityStatus.CONNECTED -> colors.statusOnline
+                            AccessibilityStatus.ENABLED_NOT_BOUND -> colors.statusError
+                            AccessibilityStatus.DISABLED -> colors.statusWarning
+                        },
+                        pulsing = effectiveAccessibilityStatus == AccessibilityStatus.CONNECTED
                     )
+                }
+                if (effectiveAccessibilityStatus == AccessibilityStatus.ENABLED_NOT_BOUND) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.statusError.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, colors.statusError.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Android arată JARVIS ca BIFAT în Setări, dar nu l-a conectat după actualizarea APK-ului. Intră în Setări → Accesibilitate → Aplicații instalate → JARVIS, OPREȘTE-L și REPORNEȘTE-L o dată. Dacă e blocat pe gri pe Samsung, apasă „Info aplicație” → ⋮ → „Permite setările restricționate”.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusError,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -734,9 +849,23 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.AccessibilityNew, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Activează / Gestionează Accessibility",
+                        text = if (effectiveAccessibilityStatus == AccessibilityStatus.ENABLED_NOT_BOUND) {
+                            "Oprește & repornește în Accesibilitate"
+                        } else {
+                            "Activează / Gestionează Accessibility"
+                        },
                         color = MaterialTheme.colorScheme.onPrimary
                     )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { PhoneActions.openAppPermissionSettings(context) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    border = BorderStroke(1.dp, colors.glassBorder)
+                ) {
+                    Text("Info aplicație (setări restricționate Samsung)", color = colors.textPrimary)
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -1050,13 +1179,28 @@ fun SettingsScreen(
                     subtitle = "Afișează permanent o notificare cu buton de oprire.",
                     checked = wakeRunning,
                     onCheckedChange = { enable ->
-                        if (enable && !hasMicPermission) {
-                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        } else {
-                            if (enable && !hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        when {
+                            !enable -> {
+                                pendingStartWakeAfterNotif = false
+                                viewModel.setBackgroundListening(false, hasMicPermission)
                             }
-                            viewModel.setBackgroundListening(enable, hasMicPermission)
+                            !hasMicPermission -> {
+                                runCatching { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                                    .onFailure {
+                                        viewModel.showStatusMessage("Nu am putut cere permisiunea de microfon: ${it.localizedMessage}")
+                                    }
+                            }
+                            !hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                                pendingStartWakeAfterNotif = true
+                                runCatching { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                                    .onFailure {
+                                        pendingStartWakeAfterNotif = false
+                                        viewModel.setBackgroundListening(true, hasMicPermission = true)
+                                    }
+                            }
+                            else -> {
+                                viewModel.setBackgroundListening(true, hasMicPermission = true)
+                            }
                         }
                     },
                     testTag = "toggle_background_listening"
@@ -1126,7 +1270,10 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
-                            onClick = { sherpaFilePicker.launch(arrayOf("*/*")) },
+                            onClick = {
+                                runCatching { sherpaFilePicker.launch(arrayOf("*/*")) }
+                                    .onFailure { viewModel.showStatusMessage("Nu am putut deschide selectorul de fișiere.") }
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
@@ -1179,8 +1326,12 @@ fun SettingsScreen(
                     reason = "Mod Cameră Live (stil Gemini Live) pentru vedere și analiză în timp real.",
                     granted = hasCameraPermission,
                     onAction = {
-                        if (hasCameraPermission) PhoneActions.openAppPermissionSettings(context)
-                        else cameraLauncher.launch(Manifest.permission.CAMERA)
+                        if (hasCameraPermission) {
+                            PhoneActions.openAppPermissionSettings(context)
+                        } else {
+                            runCatching { cameraLauncher.launch(Manifest.permission.CAMERA) }
+                                .onFailure { viewModel.showStatusMessage("Nu am putut cere permisiunea pentru cameră.") }
+                        }
                     }
                 )
                 PermissionRow(
@@ -1188,8 +1339,12 @@ fun SettingsScreen(
                     reason = "Comenzi vocale și cuvânt de activare „Vasea”.",
                     granted = hasMicPermission,
                     onAction = {
-                        if (hasMicPermission) PhoneActions.openAppPermissionSettings(context)
-                        else micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        if (hasMicPermission) {
+                            PhoneActions.openAppPermissionSettings(context)
+                        } else {
+                            runCatching { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                                .onFailure { viewModel.showStatusMessage("Nu am putut cere permisiunea pentru microfon.") }
+                        }
                     }
                 )
                 PermissionRow(
@@ -1197,8 +1352,12 @@ fun SettingsScreen(
                     reason = "Căutare după numele original (nu modificăm agenda).",
                     granted = hasContactsPermission,
                     onAction = {
-                        if (hasContactsPermission) PhoneActions.openAppPermissionSettings(context)
-                        else contactsLauncher.launch(Manifest.permission.READ_CONTACTS)
+                        if (hasContactsPermission) {
+                            PhoneActions.openAppPermissionSettings(context)
+                        } else {
+                            runCatching { contactsLauncher.launch(Manifest.permission.READ_CONTACTS) }
+                                .onFailure { viewModel.showStatusMessage("Nu am putut cere permisiunea pentru contacte.") }
+                        }
                     }
                 )
                 PermissionRow(
@@ -1209,7 +1368,9 @@ fun SettingsScreen(
                         if (hasNotifPermission || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                             PhoneActions.openAppPermissionSettings(context)
                         } else {
-                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            pendingStartWakeAfterNotif = false
+                            runCatching { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                                .onFailure { viewModel.showStatusMessage("Nu am putut cere permisiunea pentru notificări.") }
                         }
                     }
                 )
@@ -1254,7 +1415,7 @@ fun SettingsScreen(
                 Text("Despre JARVIS", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Versiunea 1.7 • Asistent personal nativ Android (Kotlin + Jetpack Compose).\n\nCameră Live (stil Gemini Live): streaming video CameraX cu analiză în timp real prin Gemini Vision / Fallback Vision, răspuns vocal în română, mod Auto 5s, lanternă și schimbare cameră față/spate.\nPilot Jocuri AI: capturează ecranul real prin Android AccessibilityService (Android 11+), îl analizează cu AI cu viziune și apasă/glisează automat în jocurile instalate pe telefon, cu bară plutitoare STOP / PAUZĂ.\nMotor AI principal: Google Gemini prin Firebase AI Logic, App Check și Google Search Grounding (internet live).\nMotor AI de rezervă (non-Gemini): failover automat către Pollinations AI (gratuit, fără cheie), Groq, OpenRouter, Ollama/Custom sau Wikipedia RO REST API.\nSecuritate: Autentificare biometrică / amprentă pentru acțiuni și zone private.\nTeme sezoniere: Update automat de Sărbători de Iarnă, Crăciun (24–26 dec), Revelion (31 dec – 2 ian) și Crăciun pe rit vechi (6–7 ian).\nWake-Word: serviciu foreground microfon protejat pentru Android 14/15/16.\nStocare locală: Room Database și DataStore.",
+                    text = "Versiunea 1.8 • Asistent personal nativ Android (Kotlin + Jetpack Compose).\n\nStabilitate permisiuni & diagnostic: AndroidX Fragment actualizat (elimină crash-ul la acordarea permisiunilor pe FragmentActivity), Wake-Word și CameraX protejate, plus jurnal local pentru ultimul crash în Setări.\nAccessibility & Pilot Jocuri AI: detectare precisă conectat vs. neconectat după actualizare.\nCameră Live (stil Gemini Live): streaming video CameraX cu analiză în timp real prin Gemini Vision / Fallback Vision, răspuns vocal în română, mod Auto 5s, lanternă și schimbare cameră față/spate.\nPilot Jocuri AI: capturează ecranul real prin Android AccessibilityService (Android 11+), îl analizează cu AI cu viziune și apasă/glisează automat în jocurile instalate pe telefon, cu bară plutitoare STOP / PAUZĂ.\nMotor AI principal: Google Gemini prin Firebase AI Logic, App Check și Google Search Grounding (internet live).\nMotor AI de rezervă (non-Gemini): failover automat către Pollinations AI (gratuit, fără cheie), Groq, OpenRouter, Ollama/Custom sau Wikipedia RO REST API.\nSecuritate: Autentificare biometrică / amprentă pentru acțiuni și zone private.\nTeme sezoniere: Update automat de Sărbători de Iarnă, Crăciun (24–26 dec), Revelion (31 dec – 2 ian) și Crăciun pe rit vechi (6–7 ian).\nWake-Word: serviciu foreground microfon protejat pentru Android 14/15/16.\nStocare locală: Room Database și DataStore.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )
