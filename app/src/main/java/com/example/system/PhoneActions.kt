@@ -24,11 +24,36 @@ enum class VolumeAction(val labelRo: String) {
 
 object PhoneActions {
 
+    private val emergencyNumbers = setOf("112", "911", "999", "110", "119", "000", "101", "102", "103")
+
     fun openDialer(context: Context, phoneNumber: String): Result<Unit> = runCatching {
         val clean = phoneNumber.trim()
         require(clean.isNotBlank()) { "Numărul de telefon este gol." }
         val intent = Intent(Intent.ACTION_DIAL).apply {
             data = Uri.parse("tel:${Uri.encode(clean)}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun openPrivateDialer(
+        context: Context,
+        phoneNumber: String,
+        prefix: String = "#31#"
+    ): Result<Unit> = runCatching {
+        val clean = phoneNumber.trim().replace(Regex("[\\s\\-()]"), "")
+        require(clean.isNotBlank()) { "Introdu un număr de telefon valid." }
+        val digitsOnly = clean.filter { it.isDigit() }
+        require(digitsOnly.length >= 4) { "Numărul introdus este prea scurt." }
+        require(digitsOnly !in emergencyNumbers) {
+            "Din motive de siguranță, numerele de urgență nu pot fi apelate cu număr privat."
+        }
+        val cleanPrefix = prefix.trim().ifBlank { "#31#" }
+        val alreadyPrefixed = clean.startsWith("#31#") || clean.startsWith("*67") || clean.startsWith("*31#")
+        val dialTarget = if (alreadyPrefixed) clean else "$cleanPrefix$clean"
+        val intent = Intent(Intent.ACTION_DIAL).apply {
+            // Uri.encode transformă '#' în '%23' ca dialer-ul Android să păstreze codul #31# intact
+            data = Uri.parse("tel:${Uri.encode(dialTarget)}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)

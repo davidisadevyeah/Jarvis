@@ -59,6 +59,7 @@ import com.example.ui.screens.AssistantScreen
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.LiveCameraScreen
 import com.example.ui.screens.NotesRemindersScreen
+import com.example.ui.screens.PrankPanelScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.JarvisTheme
 import com.example.ui.theme.JarvisTokens
@@ -131,6 +132,7 @@ private fun JarvisAppRoot(
     val currentRoute = backStackEntry?.destination?.route ?: JarvisDestination.ASSISTANT.route
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val liveCameraOpen by viewModel.liveCameraOpen.collectAsStateWithLifecycle()
+    val prankPanelOpen by viewModel.prankPanelOpen.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val colors = JarvisTokens.colors
 
@@ -272,6 +274,13 @@ private fun JarvisAppRoot(
                 LiveCameraScreen(
                     viewModel = viewModel,
                     onClose = { viewModel.closeLiveCamera() },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (prankPanelOpen) {
+                PrankPanelScreen(
+                    viewModel = viewModel,
+                    onClose = { viewModel.closePrankPanel() },
                     modifier = Modifier.fillMaxSize()
                 )
             }

@@ -583,9 +583,11 @@ fun AssistantScreen(
             )
         }
 
-        // Sugestii rapide (focus pe Cameră Live + control telefon + Pilot Jocuri AI!)
+        // Sugestii rapide (focus pe Cameră Live + Panou Farse + control telefon + Pilot Jocuri AI!)
         val quickPrompts = listOf(
             "Cameră Live",
+            "Panou Farse",
+            "Sună privat",
             "Joacă un joc",
             "Joacă ecranul",
             "Oprește jocul",
@@ -623,11 +625,12 @@ fun AssistantScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             quickPrompts.forEachIndexed { idx, prompt ->
-                val isFeatured = prompt == "Cameră Live" || prompt.startsWith("Joacă")
+                val isFeatured = prompt in listOf("Cameră Live", "Panou Farse", "Sună privat") || prompt.startsWith("Joacă")
                 Surface(
                     onClick = {
                         when (prompt) {
                             "Cameră Live" -> viewModel.openLiveCamera()
+                            "Panou Farse", "Sună privat" -> viewModel.openPrankPanel()
                             "Joacă un joc" -> {
                                 viewModel.refreshInstalledApps()
                                 gameSearchQuery = ""

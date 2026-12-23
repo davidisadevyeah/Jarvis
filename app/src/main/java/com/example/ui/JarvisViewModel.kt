@@ -227,6 +227,62 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val _liveCameraOpen = MutableStateFlow(false)
     val liveCameraOpen: StateFlow<Boolean> = _liveCameraOpen.asStateFlow()
 
+    private val _prankPanelOpen = MutableStateFlow(false)
+    val prankPanelOpen: StateFlow<Boolean> = _prankPanelOpen.asStateFlow()
+
+    private val _floatingTtsBarActive = MutableStateFlow(false)
+    val floatingTtsBarActive: StateFlow<Boolean> = _floatingTtsBarActive.asStateFlow()
+
+    fun openPrankPanel() {
+        ttsManager.stop()
+        speechManager.stopListening()
+        _prankPanelOpen.value = true
+    }
+
+    fun closePrankPanel() {
+        ttsManager.stop()
+        _prankPanelOpen.value = false
+    }
+
+    fun speakPrankLine(text: String) {
+        ttsManager.speak(text)
+    }
+
+    fun speakPrankOnSpeaker(text: String) {
+        ttsManager.speak(text, forceSpeakerStream = true)
+    }
+
+    fun showFloatingTtsOverlay(customLine: String): Result<String> {
+        val svc = AccessibilityBridge.getService()
+            ?: return Result.failure(
+                IllegalStateException(
+                    AccessibilityBridge.describeMissingOrUnbound(appContext, "Mini-bara TTS peste apel")
+                )
+            )
+        val quickLines = listOf(
+            "Vacanță" to "Alo! Ați câștigat o vacanță gratuită… până în bucătărie!",
+            "Răbdare 3%" to "Atenție! Nivelul de răbdare a scăzut critic la trei procente.",
+            "Moș Crăciun" to "Bună! Te sună Moș Crăciun să verifice dacă ai fost cuminte!",
+            "Zâmbește" to "Sistemul a detectat o persoană prea serioasă. Zâmbiți imediat!",
+            "3-2-1 Farsă" to "Trei, doi, unu… Farsă activată!"
+        )
+        svc.showFloatingTtsOverlay(
+            customLine = customLine.trim(),
+            quickLines = quickLines,
+            onSpeak = { line -> ttsManager.speak(line, forceSpeakerStream = true) },
+            onStopVoice = { ttsManager.stop() },
+            onClosed = { _floatingTtsBarActive.value = false }
+        )
+        _floatingTtsBarActive.value = true
+        return Result.success("Mini-bara TTS este activă! Trage-o unde vrei, pune apelul pe DIFUZOR și apasă o replică.")
+    }
+
+    fun hideFloatingTtsOverlay() {
+        AccessibilityBridge.getService()?.removeFloatingTtsOverlay()
+        ttsManager.stop()
+        _floatingTtsBarActive.value = false
+    }
+
     private val _liveCameraState = MutableStateFlow(LiveCameraUiState())
     val liveCameraState: StateFlow<LiveCameraUiState> = _liveCameraState.asStateFlow()
 
@@ -723,6 +779,22 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     resolveContactForAction(cmd.target, ContactActionPurpose.CALL, "")
                 }
             }
+            "CALL_PRIVATE" -> {
+                val prefix = cmd.body.ifBlank { "#31#" }
+                if (CommandParser.isPhoneNumber(cmd.target)) {
+                    val clean = cmd.target.trim()
+                    _pendingAction.value = PendingAction.DialContact(clean, clean, isPrivate = true, privatePrefix = prefix)
+                    "Am pregătit apelatorul cu număr privat ($prefix$clean). Confirmă mai jos."
+                } else if (!ContactsHelper.hasContactsPermission(appContext)) {
+                    _pendingAction.value = PendingAction.RequestContactsPermission(
+                        pendingQuery = cmd.target,
+                        purpose = ContactActionPurpose.CALL_PRIVATE
+                    )
+                    "Am nevoie de permisiunea de citire a contactelor pentru a-l găsi pe „${cmd.target}” și a-l suna cu număr privat."
+                } else {
+                    resolveContactForAction(cmd.target, ContactActionPurpose.CALL_PRIVATE, prefix)
+                }
+            }
             "SEND_SMS" -> {
                 if (CommandParser.isPhoneNumber(cmd.target)) {
                     val clean = cmd.target.trim()
@@ -923,6 +995,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 openLiveCamera()
                 "Deschid modul Cameră Live…"
             }
+            "OPEN_PRANK_PANEL" -> {
+                openPrankPanel()
+                "Deschid Panoul de Farse!"
+            }
             "PLAY_GAME" -> {
                 if (AccessibilityBridge.getService() == null) {
                     _pendingAction.value = buildAccessibilityPending("Pilot Jocuri AI")
@@ -964,6 +1040,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         _pendingAction.value = PendingAction.DialContact(single.displayName, single.phoneNumber)
                         "Am găsit contactul ${single.displayName}. Confirmă mai jos pentru a deschide apelatorul."
                     }
+                    ContactActionPurpose.CALL_PRIVATE -> {
+                        val prefix = smsBody.ifBlank { "#31#" }
+                        _pendingAction.value = PendingAction.DialContact(
+                            single.displayName,
+                            single.phoneNumber,
+                            isPrivate = true,
+                            privatePrefix = prefix
+                        )
+                        "Am găsit contactul ${single.displayName}. Confirmă mai jos pentru apel cu număr privat ($prefix)."
+                    }
                     ContactActionPurpose.SMS -> {
                         _pendingAction.value = PendingAction.ComposeSms(single.displayName, single.phoneNumber, smsBody)
                         "Am pregătit mesajul către ${single.displayName}. Confirmă mai jos pentru a deschide aplicația SMS."
@@ -984,6 +1070,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun onSelectContactFromDisambiguation(entry: DeviceContactEntry, purpose: ContactActionPurpose, smsBody: String) {
         _pendingAction.value = when (purpose) {
             ContactActionPurpose.SMS -> PendingAction.ComposeSms(entry.displayName, entry.phoneNumber, smsBody)
+            ContactActionPurpose.CALL_PRIVATE ->
+                PendingAction.DialContact(
+                    entry.displayName,
+                    entry.phoneNumber,
+                    isPrivate = true,
+                    privatePrefix = smsBody.ifBlank { "#31#" }
+                )
             ContactActionPurpose.CALL, ContactActionPurpose.SEARCH_ONLY ->
                 PendingAction.DialContact(entry.displayName, entry.phoneNumber)
         }
@@ -1007,8 +1100,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val resultMsg = when (action) {
                 is PendingAction.DialContact -> {
-                    PhoneActions.openDialer(appContext, action.phoneNumber).fold(
-                        onSuccess = { "Am deschis apelatorul pentru ${action.contactName}." },
+                    val result = if (action.isPrivate) {
+                        PhoneActions.openPrivateDialer(appContext, action.phoneNumber, action.privatePrefix)
+                    } else {
+                        PhoneActions.openDialer(appContext, action.phoneNumber)
+                    }
+                    result.fold(
+                        onSuccess = {
+                            if (action.isPrivate) {
+                                "Am deschis apelatorul cu număr privat (${action.privatePrefix}) pentru ${action.contactName}."
+                            } else {
+                                "Am deschis apelatorul pentru ${action.contactName}."
+                            }
+                        },
                         onFailure = { "Nu am putut deschide apelatorul: ${it.localizedMessage}" }
                     )
                 }
@@ -1240,6 +1344,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun queueDialConfirmation(entry: DeviceContactEntry) {
         _pendingAction.value = PendingAction.DialContact(entry.displayName, entry.phoneNumber)
+    }
+
+    fun queuePrivateDialConfirmation(entry: DeviceContactEntry, prefix: String = "#31#") {
+        _pendingAction.value = PendingAction.DialContact(
+            contactName = entry.displayName,
+            phoneNumber = entry.phoneNumber,
+            isPrivate = true,
+            privatePrefix = prefix
+        )
     }
 
     fun queueSmsConfirmation(entry: DeviceContactEntry, body: String = "") {

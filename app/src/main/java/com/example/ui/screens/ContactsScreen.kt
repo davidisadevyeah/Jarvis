@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -274,6 +275,7 @@ fun ContactsScreen(
                             entry = entry,
                             isDuplicate = isDuplicate,
                             onCall = { viewModel.queueDialConfirmation(entry) },
+                            onPrivateCall = { viewModel.queuePrivateDialConfirmation(entry) },
                             onSms = { viewModel.queueSmsConfirmation(entry) }
                         )
                     }
@@ -288,6 +290,7 @@ private fun ContactRowCard(
     entry: DeviceContactEntry,
     isDuplicate: Boolean,
     onCall: () -> Unit,
+    onPrivateCall: () -> Unit,
     onSms: () -> Unit
 ) {
     val colors = JarvisTokens.colors
@@ -325,6 +328,16 @@ private fun ContactRowCard(
                     text = "${entry.phoneNumber} • ${entry.typeLabel}",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
+                )
+            }
+            IconButton(
+                onClick = onPrivateCall,
+                modifier = Modifier.testTag("private_call_contact_${entry.dataId}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.VisibilityOff,
+                    contentDescription = "Sună privat (#31#) pe ${entry.displayName}",
+                    tint = colors.statusWarning
                 )
             }
             IconButton(onClick = onCall, modifier = Modifier.testTag("call_contact_${entry.dataId}")) {

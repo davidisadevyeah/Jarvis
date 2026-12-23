@@ -155,6 +155,7 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         removeGamePilotOverlay()
+        removeFloatingTtsOverlay()
         GamePilotController.stop("Serviciul Accessibility a fost oprit de sistem.")
         AccessibilityBridge.detach()
         return super.onUnbind(intent)
@@ -170,9 +171,11 @@ class JarvisAccessibilityService : AccessibilityService() {
     private var overlayRoot: View? = null
     private var overlayStatusView: TextView? = null
     private var overlayPauseView: TextView? = null
+    private var floatingTtsRoot: View? = null
 
     override fun onDestroy() {
         removeGamePilotOverlay()
+        removeFloatingTtsOverlay()
         GamePilotController.stop("Serviciul Accessibility a fost oprit.")
         AccessibilityBridge.detach()
         super.onDestroy()
@@ -519,6 +522,51 @@ class JarvisAccessibilityService : AccessibilityService() {
             overlayRoot = null
             overlayStatusView = null
             overlayPauseView = null
+        }
+    }
+
+    fun showFloatingTtsOverlay(
+        customLine: String,
+        quickLines: List<Pair<String, String>>,
+        onSpeak: (String) -> Unit,
+        onStopVoice: () -> Unit,
+        onClosed: () -> Unit
+    ) {
+        mainHandler.post {
+            runCatching {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                floatingTtsRoot?.let { old ->
+                    runCatching { wm.removeView(old) }
+                    floatingTtsRoot = null
+                }
+                val lp = FloatingTtsBarHelper.defaultLayoutParams(this)
+                val bar = FloatingTtsBarHelper.createOverlayView(
+                    context = this,
+                    layoutParams = lp,
+                    windowManager = wm,
+                    customLine = customLine,
+                    quickLines = quickLines,
+                    onSpeak = onSpeak,
+                    onStopVoice = onStopVoice,
+                    onClose = {
+                        removeFloatingTtsOverlay()
+                        onClosed()
+                    }
+                )
+                wm.addView(bar, lp)
+                floatingTtsRoot = bar
+            }
+        }
+    }
+
+    fun removeFloatingTtsOverlay() {
+        mainHandler.post {
+            runCatching {
+                val view = floatingTtsRoot ?: return@post
+                val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                wm.removeView(view)
+            }
+            floatingTtsRoot = null
         }
     }
 

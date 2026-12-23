@@ -87,6 +87,8 @@ class JarvisAiRepository(private val context: Context) {
                <<<CMD>>>{"type":"...","target":"...","body":"...","timeMinutes":0}<<<END>>>
                Valori permise pentru "type":
                - "CALL_CONTACT" (target = numele sau numărul contactului)
+               - "CALL_PRIVATE" (target = numele sau numărul contactului, body = prefixul GSM opțional ex. #31#)
+               - "OPEN_PRANK_PANEL" (target = "")
                - "SEND_SMS" (target = numele sau numărul contactului, body = textul mesajului)
                - "OPEN_APP" (target = numele aplicației, ex: YouTube, WhatsApp, Camera, Hărți, Spotify)
                - "OPEN_SETTINGS" (target = wifi | bluetooth | sound | display | battery | apps | location | network | date | accessibility | notifications | main)

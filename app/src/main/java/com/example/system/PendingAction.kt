@@ -15,10 +15,18 @@ sealed class PendingAction(val id: String = UUID.randomUUID().toString()) {
 
     data class DialContact(
         val contactName: String,
-        val phoneNumber: String
+        val phoneNumber: String,
+        val isPrivate: Boolean = false,
+        val privatePrefix: String = "#31#"
     ) : PendingAction() {
-        override val title: String = "Deschide apelare"
-        override val description: String = "Pregătesc apelatorul pentru $contactName ($phoneNumber)."
+        override val title: String =
+            if (isPrivate) "Apel cu număr privat ($privatePrefix)" else "Deschide apelare"
+        override val description: String =
+            if (isPrivate) {
+                "Pregătesc apelatorul cu număr ascuns ($privatePrefix$phoneNumber) pentru $contactName. Ascunderea numărului depinde de operatorul mobil."
+            } else {
+                "Pregătesc apelatorul pentru $contactName ($phoneNumber)."
+            }
     }
 
     data class ComposeSms(
@@ -269,7 +277,7 @@ private fun formatDurationRo(seconds: Int): String {
 }
 
 enum class ContactActionPurpose {
-    CALL, SMS, SEARCH_ONLY
+    CALL, CALL_PRIVATE, SMS, SEARCH_ONLY
 }
 
 data class ParsedCommand(
@@ -420,6 +428,12 @@ object CommandParser {
                 "joaca ecranul", "joaca ecranul curent", "joaca acest joc", "preia jocul",
                 "joaca jocul activ", "joaca singur", "porneste pilotul de jocuri", "joaca in locul meu"
             ) -> return ParsedCommand("PLAY_GAME", "")
+
+            norm in listOf(
+                "prank panel", "deschide prank panel", "panou farse", "panoul de farse",
+                "deschide panoul de farse", "deschide farse", "farse", "mod farse",
+                "apel fals", "farsa", "fa o farsa"
+            ) -> return ParsedCommand("OPEN_PRANK_PANEL", "")
         }
 
         Regex("^(?:joaca-mi|joaca|preia\\s+jocul|porneste\\s+pilot(?:ul)?\\s+(?:pentru|pe))\\s+(?:jocul\\s+|aplicatia\\s+)?(.+)$")
@@ -453,6 +467,21 @@ object CommandParser {
                 val rawTarget = m.groupValues[1].trim()
                 val body = m.groupValues.drop(2).firstOrNull { it.isNotBlank() }.orEmpty().trim()
                 if (rawTarget.isNotBlank()) return ParsedCommand("SEND_SMS", rawTarget, body)
+            }
+        }
+
+        // 4b. Apel cu număr privat (#31# / ascuns / privat)
+        val privateCallPatterns = listOf(
+            Regex("^(?:suna(?:-l|-o)?|apeleaza(?:-l|-o)?|da(?:-i)?\\s+(?:un\\s+)?(?:telefon|apel))\\s+(?:cu\\s+)?(?:numar\\s+)?(?:privat|ascuns|anonim|#31#|31)\\s+(?:pe\\s+|la\\s+|lui\\s+)?(.+)$"),
+            Regex("^(?:suna(?:-l|-o)?|apeleaza(?:-l|-o)?)\\s+(?:pe\\s+|la\\s+|lui\\s+)?(.+?)\\s+(?:cu\\s+)?(?:numar\\s+)?(?:privat|ascuns|anonim|#31#)$")
+        )
+        for (rx in privateCallPatterns) {
+            rx.find(norm)?.let { m ->
+                val targetNorm = m.groupValues[1].trim()
+                if (targetNorm.isNotBlank()) {
+                    val target = safeSuffixAfter(text, m.range.last, targetNorm)
+                    return ParsedCommand("CALL_PRIVATE", target, "#31#")
+                }
             }
         }
 

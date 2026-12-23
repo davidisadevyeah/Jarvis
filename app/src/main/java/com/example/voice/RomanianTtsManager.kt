@@ -1,6 +1,8 @@
 package com.example.voice
 
 import android.content.Context
+import android.media.AudioManager
+import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,7 +69,7 @@ class RomanianTtsManager(
         tts?.setPitch(speechPitch)
     }
 
-    fun speak(text: String) {
+    fun speak(text: String, forceSpeakerStream: Boolean = false) {
         if (!isInitialized || text.isBlank()) return
         val cleanedForSpeech = text
             .replace(Regex("[*#_`~]+"), "")
@@ -75,7 +77,15 @@ class RomanianTtsManager(
             .trim()
         if (cleanedForSpeech.isBlank()) return
         val utteranceId = UUID.randomUUID().toString()
-        tts?.speak(cleanedForSpeech, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        val params = if (forceSpeakerStream) {
+            Bundle().apply {
+                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            }
+        } else {
+            null
+        }
+        tts?.speak(cleanedForSpeech, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
     }
 
     fun stop() {
