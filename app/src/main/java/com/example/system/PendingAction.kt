@@ -427,6 +427,18 @@ object CommandParser {
             ) -> return ParsedCommand("STOP_GAME_PILOT", "")
 
             norm in listOf(
+                "selfie", "fa un selfie", "fa-mi un selfie", "poza selfie",
+                "fa o poza cu camera din fata", "fa poza cu camera din fata",
+                "poza cu fata", "fa o poza cu fata"
+            ) -> return ParsedCommand("TAKE_PHOTO", "front", "auto")
+
+            norm in listOf(
+                "fa o poza", "fa poza", "fa-mi o poza", "fa o fotografie", "fa fotografie",
+                "pozeaza", "trage o poza", "captureaza o poza", "fa o poza cu camera din spate",
+                "fa poza cu camera din spate", "fotografiaza", "fa-mi o fotografie"
+            ) -> return ParsedCommand("TAKE_PHOTO", "back", "auto")
+
+            norm in listOf(
                 "camera live", "deschide camera live", "porneste camera live", "mod live",
                 "modul live", "vezi cu camera", "uita-te cu camera", "uita-te la asta",
                 "ce vezi", "arata la camera", "gemini live", "jarvis live"
@@ -438,11 +450,28 @@ object CommandParser {
             ) -> return ParsedCommand("PLAY_GAME", "")
 
             norm in listOf(
+                "studio imagini", "deschide studio imagini", "imagini ai",
+                "generator imagini", "generator de imagini", "creeaza imagini", "genereaza imagini"
+            ) -> return ParsedCommand("GENERATE_IMAGE", "")
+
+            norm in listOf(
                 "prank panel", "deschide prank panel", "panou farse", "panoul de farse",
                 "deschide panoul de farse", "deschide farse", "farse", "mod farse",
                 "apel fals", "farsa", "fa o farsa"
             ) -> return ParsedCommand("OPEN_PRANK_PANEL", "")
         }
+
+        Regex("^(?:creeaza(?:-mi)?|genereaza(?:-mi)?|fa(?:-mi)?|deseneaza(?:-mi)?|picteaza(?:-mi)?)\\s+(?:o\\s+|un\\s+)?(?:imagine|poza\\s+ai|desen|tablou|ilustratie|logo|wallpaper|fundal)(?:\\s+(?:cu|de|in\\s+care))?\\s+(.+)$")
+            .find(norm)?.let { m ->
+                val imgPrompt = safeSuffixAfter(text, m.range.last, m.groupValues[1].trim())
+                if (imgPrompt.isNotBlank()) return ParsedCommand("GENERATE_IMAGE", imgPrompt)
+            }
+
+        Regex("^deseneaza(?:-mi)?\\s+(.+)$")
+            .find(norm)?.let { m ->
+                val imgPrompt = safeSuffixAfter(text, m.range.last, m.groupValues[1].trim())
+                if (imgPrompt.isNotBlank()) return ParsedCommand("GENERATE_IMAGE", imgPrompt)
+            }
 
         Regex("^(?:joaca-mi|joaca|preia\\s+jocul|porneste\\s+pilot(?:ul)?\\s+(?:pentru|pe))\\s+(?:jocul\\s+|aplicatia\\s+)?(.+)$")
             .find(norm)?.let { m ->

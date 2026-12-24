@@ -115,15 +115,17 @@ object PhoneAgentVisionClient {
             Aplicații instalate disponibile: $appsPreview
             Pașii anteriori executați: $stepsBlock
 
-            Alege O SINGURĂ acțiune imediată pentru a progresa direct spre obiectiv.
-            Preferă "open_app" dacă trebuie să intri într-o aplicație diferită.
-            Preferă "click_text" când vezi clar eticheta unui buton pe ecran.
-            Altfel folosește "tap" cu coordonate normalizate (0.0–1.0; y > 0.09 ca să eviți bara STOP de sus).
+            Alege O SINGURĂ acțiune imediată optimă care te apropie direct de obiectiv:
+            - Folosește "open_app" pentru aplicații, jocuri, site-uri populare sau secțiuni Setări Android (ex: "Wi-Fi", "Bluetooth", "YouTube", "Descărcări", "Alarme").
+            - Preferă "click_text" când eticheta unui buton este vizibilă clar în textul de pe ecran.
+            - Altfel folosește "tap" cu coordonate normalizate (0.0–1.0; păstrează y > 0.09 ca să eviți bara STOP de sus).
+            - Dacă ultimii 2 pași nu au schimbat ecranul, NU repeta aceeași acțiune: încearcă "swipe" (derulare), alt buton vizibil sau "global":"BACK".
+            - Dacă un câmp de căutare este deja selectat, folosește "type" și apoi apasă Enter/Caută.
 
             Reguli OBLIGATORII de siguranță:
             - NU efectua plăți, transferuri bancare, cumpărături reale, dezinstalări sau resetări de sistem.
             - NU introduce și NU citi parole, coduri PIN sau date de card.
-            - Dacă ești blocat sau obiectivul este deja îndeplinit, întoarce "done" cu o explicație clară în română.
+            - Dacă ești blocat real sau obiectivul este îndeplinit, întoarce "done" cu un rezumat clar în română.
 
             Răspunde STRICT cu UN SINGUR obiect JSON valid, fără text extra:
             Variante permise:
@@ -150,7 +152,11 @@ object PhoneAgentVisionClient {
                     generationConfig = generationConfig {
                         temperature = 0.2f
                         thinkingConfig = thinkingConfig {
-                            thinkingLevel = ThinkingLevel.MINIMAL
+                            thinkingLevel = if (modelName == "gemini-3.5-flash-lite") {
+                                ThinkingLevel.MINIMAL
+                            } else {
+                                ThinkingLevel.LOW
+                            }
                         }
                     }
                 )

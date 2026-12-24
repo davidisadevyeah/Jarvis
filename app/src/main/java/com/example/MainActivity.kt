@@ -138,6 +138,7 @@ private fun JarvisAppRoot(
     val toolboxOpen by viewModel.toolboxOpen.collectAsStateWithLifecycle()
     val toolboxInitialTab by viewModel.toolboxInitialTab.collectAsStateWithLifecycle()
     val phoneAgentOpen by viewModel.phoneAgentOpen.collectAsStateWithLifecycle()
+    val imageStudioOpen by viewModel.imageStudioOpen.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val colors = JarvisTokens.colors
 
@@ -301,6 +302,13 @@ private fun JarvisAppRoot(
                 PhoneAgentScreen(
                     viewModel = viewModel,
                     onClose = { viewModel.closePhoneAgent() },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (imageStudioOpen) {
+                com.example.ui.screens.ImageStudioScreen(
+                    viewModel = viewModel,
+                    onClose = { viewModel.closeImageStudio() },
                     modifier = Modifier.fillMaxSize()
                 )
             }

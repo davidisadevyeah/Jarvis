@@ -199,7 +199,7 @@ fun ToolboxScreen(
                         item {
                             val quickOpenItems = remember {
                                 listOf(
-                                    "Descărcări", "Alarme", "Fișiere", "Mod Avion",
+                                    "Poză", "Selfie", "Descărcări", "Alarme", "Fișiere", "Mod Avion",
                                     "Stocare", "Bluetooth", "Despre Telefon", "Camera Foto"
                                 )
                             }
@@ -465,6 +465,16 @@ fun ToolboxScreen(
                         item {
                             GlassCard(modifier = Modifier.fillMaxWidth()) {
                                 Text("Module Speciale JARVIS", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Button(
+                                    onClick = { onClose(); viewModel.openImageStudio() },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentSecondary)
+                                ) {
+                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Studio Imagini AI (Creează / Editează)", color = MaterialTheme.colorScheme.onPrimary)
+                                }
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Button(
                                     onClick = { onClose(); viewModel.openPhoneAgent() },

@@ -4,11 +4,14 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.util.Log
+import android.view.HapticFeedbackConstants
+import android.view.Surface
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -22,6 +25,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,7 +55,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.RemoveRedEye
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VolumeOff
@@ -60,6 +67,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,6 +77,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,19 +86,29 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.system.CapturedPhoto
+import com.example.system.PhotoCaptureHelper
 import com.example.ui.JarvisViewModel
 import com.example.ui.components.GlassCard
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.JarvisTokens
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private const val TAG = "LiveCameraScreen"
@@ -101,7 +120,9 @@ fun LiveCameraScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val colors = JarvisTokens.colors
 
     val liveState by viewModel.liveCameraState.collectAsStateWithLifecycle()
@@ -122,12 +143,24 @@ fun LiveCameraScreen(
         )
     }
 
-    var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var lensFacing by remember(liveState.initialLensFront) {
+        mutableIntStateOf(
+            if (liveState.initialLensFront) CameraSelector.LENS_FACING_FRONT
+            else CameraSelector.LENS_FACING_BACK
+        )
+    }
     var torchOn by remember { mutableStateOf(false) }
     var autoWatch by remember { mutableStateOf(false) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    var isTakingPhoto by remember { mutableStateOf(false) }
+    var flashVisible by remember { mutableStateOf(false) }
+    var countdownSeconds by remember { mutableIntStateOf(0) }
+    var lastCapturedPhoto by remember { mutableStateOf<CapturedPhoto?>(null) }
+    var lastCapturedThumb by remember { mutableStateOf<Bitmap?>(null) }
+    var photoStatusNote by remember { mutableStateOf<String?>(null) }
 
     val permissionsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -207,8 +240,14 @@ fun LiveCameraScreen(
                         val preview = Preview.Builder().build().also {
                             it.surfaceProvider = previewView.surfaceProvider
                         }
-                        val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview)
+                        val rotation = view.display?.rotation ?: Surface.ROTATION_0
+                        val imageCapture = ImageCapture.Builder()
+                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                            .setTargetRotation(rotation)
+                            .build()
+                        val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview, imageCapture)
                         cameraRef = cam
+                        imageCaptureRef = imageCapture
                         cameraError = null
                         if (lensFacing != CameraSelector.LENS_FACING_BACK) {
                             torchOn = false
@@ -224,10 +263,61 @@ fun LiveCameraScreen(
             }
         }
         onDispose {
+            imageCaptureRef = null
             runCatching {
                 cameraRef?.cameraControl?.enableTorch(false)
                 boundProvider?.unbindAll()
             }
+        }
+    }
+
+    fun triggerTakePhoto() {
+        val capture = imageCaptureRef
+        if (capture == null || isTakingPhoto) return
+        isTakingPhoto = true
+        photoStatusNote = null
+        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        scope.launch {
+            flashVisible = true
+            delay(130L)
+            flashVisible = false
+        }
+        PhotoCaptureHelper.capturePhoto(
+            context = context,
+            imageCapture = capture,
+            isSelfie = lensFacing == CameraSelector.LENS_FACING_FRONT,
+            onSaved = { saved ->
+                isTakingPhoto = false
+                lastCapturedPhoto = saved
+                photoStatusNote = if (saved.savedInGallery) {
+                    "Poză salvată în Galerie (Pictures/JARVIS)."
+                } else {
+                    "Poză salvată în memoria aplicației JARVIS."
+                }
+                viewModel.showStatusMessage(photoStatusNote.orEmpty())
+                scope.launch {
+                    lastCapturedThumb = withContext(Dispatchers.IO) {
+                        PhotoCaptureHelper.decodePreviewBitmap(context, saved.uri, maxSide = 320)
+                    }
+                }
+            },
+            onError = { err ->
+                isTakingPhoto = false
+                cameraError = err
+            }
+        )
+    }
+
+    // Numărătoare inversă automată când camera a fost deschisă vocal cu „fă o poză” / „fă un selfie”
+    LaunchedEffect(liveState.autoCapturePhoto, hasCameraPermission, imageCaptureRef) {
+        if (liveState.autoCapturePhoto && hasCameraPermission && imageCaptureRef != null) {
+            viewModel.consumeAutoCapturePhoto()
+            for (sec in 3 downTo 1) {
+                countdownSeconds = sec
+                delay(900L)
+            }
+            countdownSeconds = 0
+            triggerTakePhoto()
         }
     }
 
@@ -376,6 +466,39 @@ fun LiveCameraScreen(
             }
         }
 
+        // Numărătoare inversă 3-2-1 la poză vocală
+        if (countdownSeconds > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(124.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .border(3.dp, colors.accent, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = countdownSeconds.toString(),
+                    fontSize = 54.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+        }
+
+        // Flash alb scurt la declanșare
+        AnimatedVisibility(
+            visible = flashVisible,
+            enter = fadeIn(tween(40)),
+            exit = fadeOut(tween(180))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = 0.85f))
+            )
+        }
+
         // Conținut HUD cu WindowInsets sigure
         Column(
             modifier = Modifier
@@ -505,12 +628,129 @@ fun LiveCameraScreen(
                     }
                 }
 
+                // Card previzualizare pentru ultima poză făcută (Galerie / Distribuie / Analizează AI)
+                val savedPhoto = lastCapturedPhoto
+                if (savedPhoto != null) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = Color.Black.copy(alpha = 0.78f),
+                        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("captured_photo_preview_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                val thumb = lastCapturedThumb
+                                if (thumb != null) {
+                                    Image(
+                                        bitmap = thumb.asImageBitmap(),
+                                        contentDescription = "Ultima poză salvată",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .border(1.dp, colors.accent, RoundedCornerShape(10.dp))
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = photoStatusNote ?: "Fotografie salvată!",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = savedPhoto.displayName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.accent,
+                                        maxLines = 1
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        lastCapturedPhoto = null
+                                        lastCapturedThumb = null
+                                    },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Ascunde previzualizarea",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        PhotoCaptureHelper.openPhotoInGallery(context, savedPhoto)
+                                            .onFailure { cameraError = it.localizedMessage }
+                                    },
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Galerie", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        PhotoCaptureHelper.sharePhoto(context, savedPhoto)
+                                            .onFailure { cameraError = it.localizedMessage }
+                                    },
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Trimite", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                }
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            val bmp = withContext(Dispatchers.IO) {
+                                                PhotoCaptureHelper.decodePreviewBitmap(context, savedPhoto.uri, maxSide = 960)
+                                            }
+                                            if (bmp != null) {
+                                                viewModel.analyzeCameraFrame(
+                                                    frame = bmp,
+                                                    userPrompt = "Analizează detaliat această fotografie și spune-mi clar în română ce se vede.",
+                                                    isAutoWatch = false
+                                                )
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                ) {
+                                    Text("AI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Răspuns / transcript live
                 val displayText = when {
                     isListening && partialSpeech.isNotBlank() -> "Tu: „$partialSpeech”"
                     liveState.streamingText.isNotBlank() -> liveState.streamingText
                     !liveState.error.isNullOrBlank() -> liveState.error.orEmpty()
-                    else -> "Îndreaptă camera spre ceva și apasă microfonul sau butonul Ochi pentru analiză instant."
+                    else -> "Apasă butonul Poză pentru fotografie în Galerie, microfonul sau Ochi pentru analiză live."
                 }
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -620,6 +860,27 @@ fun LiveCameraScreen(
                                 text = if (autoWatch) "Auto ON" else "Auto",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (autoWatch) colors.accent else Color.White
+                            )
+                        }
+                    }
+
+                    // Buton Foto real (salvează în Galerie Pictures/JARVIS)
+                    Surface(
+                        onClick = { triggerTakePhoto() },
+                        enabled = hasCameraPermission && !isTakingPhoto && imageCaptureRef != null,
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.22f),
+                        border = BorderStroke(2.dp, Color.White),
+                        modifier = Modifier
+                            .size(56.dp)
+                            .testTag("live_camera_shutter_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoCamera,
+                                contentDescription = "Fă o poză",
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
                             )
                         }
                     }

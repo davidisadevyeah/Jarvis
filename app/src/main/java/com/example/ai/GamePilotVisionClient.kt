@@ -138,7 +138,11 @@ object GamePilotVisionClient {
                     generationConfig = generationConfig {
                         temperature = 0.25f
                         thinkingConfig = thinkingConfig {
-                            thinkingLevel = ThinkingLevel.MINIMAL
+                            thinkingLevel = if (modelName == "gemini-3.5-flash-lite") {
+                                ThinkingLevel.MINIMAL
+                            } else {
+                                ThinkingLevel.LOW
+                            }
                         }
                     }
                 )

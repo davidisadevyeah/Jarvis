@@ -20,6 +20,11 @@ import com.example.ai.AppCheckDiagnostics
 import com.example.ai.FallbackAiClient
 import com.example.ai.FallbackAiConfig
 import com.example.ai.FallbackProvider
+import com.example.ai.ImageAspectOption
+import com.example.ai.ImageEngineOption
+import com.example.ai.ImageGenUiState
+import com.example.ai.ImageGenerationClient
+import com.example.ai.ImageStylePreset
 import com.example.ai.JarvisAiRepository
 import com.example.ai.LiveCameraVisionClient
 import com.example.ai.LiveVisionEvent
@@ -100,7 +105,15 @@ data class LiveCameraUiState(
     val streamingText: String = "",
     val lastUserPrompt: String = "",
     val engineLabel: String = "",
-    val error: String? = null
+    val error: String? = null,
+    val initialLensFront: Boolean = false,
+    val autoCapturePhoto: Boolean = false
+)
+
+data class GeneratedImageEntry(
+    val bitmap: android.graphics.Bitmap,
+    val prompt: String,
+    val modelLabel: String
 )
 
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
@@ -255,6 +268,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val _phoneAgentOpen = MutableStateFlow(false)
     val phoneAgentOpen: StateFlow<Boolean> = _phoneAgentOpen.asStateFlow()
 
+    private val _imageStudioOpen = MutableStateFlow(false)
+    val imageStudioOpen: StateFlow<Boolean> = _imageStudioOpen.asStateFlow()
+
+    private val _imageStudioPrompt = MutableStateFlow("")
+    val imageStudioPrompt: StateFlow<String> = _imageStudioPrompt.asStateFlow()
+
+    private val _imageGenState = MutableStateFlow<ImageGenUiState>(ImageGenUiState.Idle)
+    val imageGenState: StateFlow<ImageGenUiState> = _imageGenState.asStateFlow()
+
+    private val _imageGenHistory = MutableStateFlow<List<GeneratedImageEntry>>(emptyList())
+    val imageGenHistory: StateFlow<List<GeneratedImageEntry>> = _imageGenHistory.asStateFlow()
+
+    private var imageGenJob: Job? = null
+
     val customRoutines: StateFlow<List<JarvisRoutine>> = settings
         .map { RoutineCatalog.decode(it.customRoutinesJson) }
         .stateIn(
@@ -272,6 +299,70 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun closePhoneAgent() {
         _phoneAgentOpen.value = false
+    }
+
+    fun openImageStudio(initialPrompt: String = "", autoGenerate: Boolean = false) {
+        ttsManager.stop()
+        speechManager.stopListening()
+        val clean = initialPrompt.trim()
+        if (clean.isNotBlank()) {
+            _imageStudioPrompt.value = clean
+        }
+        _imageStudioOpen.value = true
+        if (autoGenerate && clean.isNotBlank()) {
+            generateAiImage(prompt = clean)
+        }
+    }
+
+    fun closeImageStudio() {
+        _imageStudioOpen.value = false
+    }
+
+    fun selectHistoryImage(entry: GeneratedImageEntry) {
+        _imageGenState.value = ImageGenUiState.Success(
+            bitmap = entry.bitmap,
+            prompt = entry.prompt,
+            modelLabel = entry.modelLabel
+        )
+    }
+
+    fun generateAiImage(
+        prompt: String,
+        stylePreset: ImageStylePreset = ImageStylePreset.AUTO,
+        aspectOption: ImageAspectOption = ImageAspectOption.SQUARE,
+        preferredEngine: ImageEngineOption = ImageEngineOption.FLUX,
+        sourceBitmap: android.graphics.Bitmap? = null
+    ) {
+        val clean = prompt.trim()
+        if (clean.isBlank()) {
+            _imageGenState.value = ImageGenUiState.Error("Scrie ce imagine vrei să creezi.", "")
+            return
+        }
+        imageGenJob?.cancel()
+        _imageGenState.value = ImageGenUiState.Loading(clean)
+        imageGenJob = viewModelScope.launch {
+            val result = ImageGenerationClient.generateOrEdit(
+                prompt = clean,
+                stylePreset = stylePreset,
+                aspectOption = aspectOption,
+                preferredEngine = preferredEngine,
+                sourceBitmap = sourceBitmap
+            )
+            result.fold(
+                onSuccess = { (bmp, modelLabel) ->
+                    _imageGenState.value = ImageGenUiState.Success(bmp, clean, modelLabel)
+                    _imageGenHistory.value = (
+                        listOf(GeneratedImageEntry(bmp, clean, modelLabel)) + _imageGenHistory.value
+                    ).take(6)
+                },
+                onFailure = { err ->
+                    _imageGenState.value = ImageGenUiState.Error(
+                        message = err.localizedMessage ?: "Nu am putut genera imaginea.",
+                        prompt = clean
+                    )
+                }
+            )
+        }
     }
 
     fun startPhoneAgentDirect(goal: String): Result<String> {
@@ -366,6 +457,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         _toolboxOpen.value = false
         when (destination) {
             InternalDestination.LIVE_CAMERA -> openLiveCamera()
+            InternalDestination.TAKE_PHOTO -> openCameraToTakePhoto(frontCamera = false, autoCapture = true)
+            InternalDestination.TAKE_SELFIE -> openCameraToTakePhoto(frontCamera = true, autoCapture = true)
+            InternalDestination.IMAGE_STUDIO -> openImageStudio()
             InternalDestination.PRANK_PANEL -> openPrankPanel()
             InternalDestination.PHONE_AGENT -> openPhoneAgent()
             InternalDestination.TOOLBOX_ACTIONS -> openToolbox(ToolboxTab.ACTIONS)
@@ -527,6 +621,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
         _liveCameraState.value = LiveCameraUiState()
         _liveCameraOpen.value = true
+    }
+
+    fun openCameraToTakePhoto(frontCamera: Boolean = false, autoCapture: Boolean = true) {
+        ttsManager.stop()
+        speechManager.stopListening()
+        if (WakeWordBridge.isServiceRunning.value) {
+            WakeWordService.stop(appContext)
+        }
+        _liveCameraState.value = LiveCameraUiState(
+            initialLensFront = frontCamera,
+            autoCapturePhoto = autoCapture
+        )
+        _liveCameraOpen.value = true
+    }
+
+    fun consumeAutoCapturePhoto() {
+        _liveCameraState.value = _liveCameraState.value.copy(autoCapturePhoto = false)
     }
 
     fun closeLiveCamera() {
@@ -1041,6 +1152,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 .dropLast(1) // excludem mesajul tocmai inserat
             val currentSettings = settings.value
             val holidayGreeting = SeasonalHolidayManager.resolve(currentSettings.holidayMode).greetingRo
+            val liveContextLine = SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", Locale.forLanguageTag("ro-RO"))
+                .format(Date())
             try {
                 aiRepo.sendMessageStream(
                     userMessage = text,
@@ -1048,7 +1161,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     userName = currentSettings.userName,
                     liveInternetEnabled = currentSettings.liveInternetEnabled,
                     detailedAnswersEnabled = currentSettings.detailedAnswersEnabled,
-                    holidayGreeting = holidayGreeting
+                    holidayGreeting = holidayGreeting,
+                    deviceContextLine = "Data și ora curentă pe telefon: $liveContextLine."
                 ).collect { event ->
                     when (event) {
                         is AiStreamEvent.Partial -> {
@@ -1073,7 +1187,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     val sysPrompt = aiRepo.buildSystemInstructionText(
                         holidayGreeting = holidayGreeting,
                         liveInternetEnabled = currentSettings.liveInternetEnabled,
-                        detailedAnswersEnabled = currentSettings.detailedAnswersEnabled
+                        detailedAnswersEnabled = currentSettings.detailedAnswersEnabled,
+                        userName = currentSettings.userName,
+                        deviceContextLine = "Data și ora curentă pe telefon: $liveContextLine."
                     )
                     val userScopedMsg = if (currentSettings.userName.isNotBlank() && history.isEmpty()) {
                         "(Numele utilizatorului este ${currentSettings.userName}.) $text"
@@ -1368,6 +1484,33 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             "STOP_GAME_PILOT" -> {
                 GamePilotController.stop("Pilotul de jocuri AI a fost oprit.")
                 "Am oprit Pilotul de Jocuri AI."
+            }
+            "GENERATE_IMAGE" -> {
+                val prompt = cmd.target.ifBlank { cmd.body }.trim()
+                openImageStudio(initialPrompt = prompt, autoGenerate = prompt.isNotBlank())
+                if (prompt.isNotBlank()) "Deschid Studio Imagini AI și generez „$prompt”…"
+                else "Deschid Studio Imagini AI."
+            }
+            "TAKE_PHOTO" -> {
+                val isSelfie = cmd.target.equals("front", ignoreCase = true) ||
+                    cmd.target.equals("selfie", ignoreCase = true)
+                val auto = !cmd.body.equals("manual", ignoreCase = true)
+                openCameraToTakePhoto(frontCamera = isSelfie, autoCapture = auto)
+                if (isSelfie) "Pregătesc selfie-ul — zâmbește, declanșez în 3 secunde!"
+                else "Pregătesc camera — fac poza în 3 secunde!"
+            }
+            "START_PHONE_AGENT" -> {
+                val goal = cmd.target.ifBlank { cmd.body }.trim()
+                if (AccessibilityBridge.getService() == null) {
+                    _pendingAction.value = buildAccessibilityPending("Agent Autonom AI")
+                    accessibilityNoticeMessage("Agent Autonom AI")
+                } else if (goal.isBlank()) {
+                    openPhoneAgent()
+                    "Deschid Agentul Autonom AI."
+                } else {
+                    _pendingAction.value = PendingAction.StartPhoneAgent(goal)
+                    "Am pregătit Agentul Autonom AI pentru „$goal”. Confirmă mai jos."
+                }
             }
             "OPEN_LIVE_CAMERA" -> {
                 openLiveCamera()

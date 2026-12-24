@@ -19,6 +19,9 @@ sealed interface UniversalOpenTarget {
 
 enum class InternalDestination {
     LIVE_CAMERA,
+    TAKE_PHOTO,
+    TAKE_SELFIE,
+    IMAGE_STUDIO,
     PRANK_PANEL,
     PHONE_AGENT,
     TOOLBOX_ACTIONS,
@@ -178,6 +181,12 @@ object UniversalOpener {
 
         // 1. Ecrane interne JARVIS
         when {
+            "studio imagini" in norm || "generator imagini" in norm || "imagini ai" in norm ->
+                return UniversalOpenTarget.InternalScreen(InternalDestination.IMAGE_STUDIO, "Studio Imagini AI")
+            "selfie" in norm ->
+                return UniversalOpenTarget.InternalScreen(InternalDestination.TAKE_SELFIE, "Selfie JARVIS")
+            norm in listOf("poza", "fa poza", "fa o poza", "fotografie", "fa o fotografie", "pozeaza") ->
+                return UniversalOpenTarget.InternalScreen(InternalDestination.TAKE_PHOTO, "Foto JARVIS")
             "camera live" in norm || "gemini live" in norm ->
                 return UniversalOpenTarget.InternalScreen(InternalDestination.LIVE_CAMERA, "Cameră Live JARVIS")
             "farse" in norm || "prank" in norm ->
