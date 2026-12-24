@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.jarvis.vkqrmt"
     minSdk = 24
     targetSdk = 36
-    versionCode = 12
-    versionName = "2.1"
+    versionCode = 15
+    versionName = "2.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -59,8 +59,10 @@ import com.example.ui.screens.AssistantScreen
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.LiveCameraScreen
 import com.example.ui.screens.NotesRemindersScreen
+import com.example.ui.screens.PhoneAgentScreen
 import com.example.ui.screens.PrankPanelScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.ToolboxScreen
 import com.example.ui.theme.JarvisTheme
 import com.example.ui.theme.JarvisTokens
 import com.example.ui.theme.SeasonalHolidayManager
@@ -133,6 +135,9 @@ private fun JarvisAppRoot(
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val liveCameraOpen by viewModel.liveCameraOpen.collectAsStateWithLifecycle()
     val prankPanelOpen by viewModel.prankPanelOpen.collectAsStateWithLifecycle()
+    val toolboxOpen by viewModel.toolboxOpen.collectAsStateWithLifecycle()
+    val toolboxInitialTab by viewModel.toolboxInitialTab.collectAsStateWithLifecycle()
+    val phoneAgentOpen by viewModel.phoneAgentOpen.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val colors = JarvisTokens.colors
 
@@ -281,6 +286,21 @@ private fun JarvisAppRoot(
                 PrankPanelScreen(
                     viewModel = viewModel,
                     onClose = { viewModel.closePrankPanel() },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (toolboxOpen) {
+                ToolboxScreen(
+                    viewModel = viewModel,
+                    initialTab = toolboxInitialTab,
+                    onClose = { viewModel.closeToolbox() },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (phoneAgentOpen) {
+                PhoneAgentScreen(
+                    viewModel = viewModel,
+                    onClose = { viewModel.closePhoneAgent() },
                     modifier = Modifier.fillMaxSize()
                 )
             }

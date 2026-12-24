@@ -11,6 +11,8 @@ import com.example.accessibility.AccessibilityStatus
 import com.example.accessibility.GamePilotController
 import com.example.accessibility.GamePilotState
 import com.example.accessibility.GlobalControlAction
+import com.example.accessibility.PhoneAgentController
+import com.example.accessibility.PhoneAgentState
 import com.example.accessibility.SwipeDirection
 import com.example.ai.AiConnectionStatus
 import com.example.ai.AiStreamEvent
@@ -24,6 +26,7 @@ import com.example.ai.LiveVisionEvent
 import com.example.ai.getAppCheckDiagnostics
 import com.example.data.ChatMessageEntity
 import com.example.data.JarvisDatabase
+import com.example.data.JarvisRoutine
 import com.example.data.JarvisSettings
 import com.example.data.LocalRepository
 import com.example.data.NoteEntity
@@ -31,6 +34,9 @@ import com.example.data.PrankCatalog
 import com.example.data.PrankLineItem
 import com.example.data.ReminderEntity
 import com.example.data.ReminderReceiver
+import com.example.data.RoutineCatalog
+import com.example.data.RoutineStep
+import com.example.data.RoutineStepType
 import com.example.data.SettingsRepository
 import com.example.system.CommandParser
 import com.example.system.ContactActionPurpose
@@ -42,7 +48,12 @@ import com.example.system.PendingAction
 import com.example.system.PhoneActions
 import com.example.system.ResolvedApp
 import com.example.system.RomanianTextUtils
+import com.example.system.InternalDestination
+import com.example.system.ToolboxHelpers
+import com.example.system.UniversalOpenTarget
+import com.example.system.UniversalOpener
 import com.example.system.VolumeAction
+import com.example.ui.screens.ToolboxTab
 import com.example.ui.theme.HolidayMode
 import com.example.ui.theme.JarvisAccentTheme
 import com.example.ui.theme.SeasonalHolidayManager
@@ -170,6 +181,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val wakeLastError: StateFlow<String?> = WakeWordBridge.lastError
     val accessibilityConnected: StateFlow<Boolean> = AccessibilityBridge.isConnected
     val gamePilotState: StateFlow<GamePilotState> = GamePilotController.state
+    val phoneAgentState: StateFlow<PhoneAgentState> = PhoneAgentController.state
 
     private val _activeAiEngine = MutableStateFlow("Gemini")
     val activeAiEngine: StateFlow<String> = _activeAiEngine.asStateFlow()
@@ -200,7 +212,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             is PendingAction.ClickOnScreen,
             is PendingAction.TypeOnScreen,
             is PendingAction.ReadScreen,
-            is PendingAction.StartGamePilot -> true
+            is PendingAction.StartGamePilot,
+            is PendingAction.StartPhoneAgent -> true
             is PendingAction.GlobalSystemAction ->
                 action.globalAction == GlobalControlAction.LOCK_SCREEN ||
                     action.globalAction == GlobalControlAction.POWER_DIALOG
@@ -233,8 +246,146 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val _prankPanelOpen = MutableStateFlow(false)
     val prankPanelOpen: StateFlow<Boolean> = _prankPanelOpen.asStateFlow()
 
+    private val _toolboxOpen = MutableStateFlow(false)
+    val toolboxOpen: StateFlow<Boolean> = _toolboxOpen.asStateFlow()
+
+    private val _toolboxInitialTab = MutableStateFlow(ToolboxTab.ACTIONS)
+    val toolboxInitialTab: StateFlow<ToolboxTab> = _toolboxInitialTab.asStateFlow()
+
+    private val _phoneAgentOpen = MutableStateFlow(false)
+    val phoneAgentOpen: StateFlow<Boolean> = _phoneAgentOpen.asStateFlow()
+
+    val customRoutines: StateFlow<List<JarvisRoutine>> = settings
+        .map { RoutineCatalog.decode(it.customRoutinesJson) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
     private val _floatingTtsBarActive = MutableStateFlow(false)
     val floatingTtsBarActive: StateFlow<Boolean> = _floatingTtsBarActive.asStateFlow()
+
+    fun openPhoneAgent() {
+        _phoneAgentOpen.value = true
+    }
+
+    fun closePhoneAgent() {
+        _phoneAgentOpen.value = false
+    }
+
+    fun startPhoneAgentDirect(goal: String): Result<String> {
+        val s = settings.value
+        val res = PhoneAgentController.start(
+            context = appContext,
+            goal = goal,
+            fallbackConfigProvider = {
+                FallbackAiConfig(
+                    enabled = s.fallbackAiEnabled,
+                    provider = s.fallbackProvider,
+                    customEndpoint = s.fallbackEndpoint,
+                    modelName = s.fallbackModel,
+                    apiKey = s.fallbackApiKey
+                )
+            },
+            onSpeak = { msg -> ttsManager.speak(msg) },
+            onLogEvent = { msg -> viewModelScope.launch { localRepo.addMessage("system", msg) } }
+        )
+        if (res.isSuccess) {
+            _phoneAgentOpen.value = false
+        }
+        return res
+    }
+
+    fun togglePhoneAgentPause() = PhoneAgentController.togglePause()
+
+    fun stopPhoneAgent() {
+        PhoneAgentController.stop(
+            reason = "Agentul Autonom AI a fost oprit la cererea ta.",
+            onLogEvent = { msg -> viewModelScope.launch { localRepo.addMessage("system", msg) } }
+        )
+    }
+
+    fun addCustomRoutine(name: String, steps: List<RoutineStep>) {
+        if (name.isBlank() || steps.isEmpty()) return
+        val current = RoutineCatalog.decode(settings.value.customRoutinesJson)
+        val updated = listOf(JarvisRoutine(name = name.trim(), steps = steps, isCustom = true)) + current
+        viewModelScope.launch {
+            settingsRepo.setCustomRoutinesJson(RoutineCatalog.encode(updated))
+        }
+    }
+
+    fun deleteCustomRoutine(id: String) {
+        val current = RoutineCatalog.decode(settings.value.customRoutinesJson)
+        val updated = current.filterNot { it.id == id }
+        viewModelScope.launch {
+            settingsRepo.setCustomRoutinesJson(RoutineCatalog.encode(updated))
+        }
+    }
+
+    fun runRoutine(routine: JarvisRoutine) {
+        viewModelScope.launch {
+            val doneSteps = mutableListOf<String>()
+            for (step in routine.steps) {
+                when (step.type) {
+                    RoutineStepType.MUTE_MEDIA -> PhoneActions.adjustVolume(appContext, VolumeAction.MUTE)
+                    RoutineStepType.VOLUME_UP -> PhoneActions.adjustVolume(appContext, VolumeAction.UP)
+                    RoutineStepType.FLASHLIGHT_ON -> PhoneActions.setFlashlight(appContext, true)
+                    RoutineStepType.FLASHLIGHT_OFF -> PhoneActions.setFlashlight(appContext, false)
+                    RoutineStepType.OPEN_WIFI -> PhoneActions.openSystemSetting(appContext, android.provider.Settings.ACTION_WIFI_SETTINGS)
+                    RoutineStepType.OPEN_BLUETOOTH -> PhoneActions.openSystemSetting(appContext, android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+                    RoutineStepType.OPEN_DISPLAY -> PhoneActions.openSystemSetting(appContext, android.provider.Settings.ACTION_DISPLAY_SETTINGS)
+                    RoutineStepType.OPEN_BATTERY -> PhoneActions.openSystemSetting(appContext, android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS)
+                    RoutineStepType.SPEAK_TEXT -> if (step.param.isNotBlank()) ttsManager.speak(step.param)
+                    RoutineStepType.OPEN_APP -> {
+                        val app = PhoneActions.findInstalledApp(appContext, step.param)
+                        if (app != null) PhoneActions.launchApp(appContext, app)
+                    }
+                    RoutineStepType.RUN_AGENT -> {
+                        if (step.param.isNotBlank()) {
+                            startPhoneAgentDirect(step.param)
+                        }
+                    }
+                }
+                doneSteps.add(step.type.labelRo)
+            }
+            _statusBanner.value = "Rutina „${routine.name}” a rulat (${doneSteps.size} pași)!"
+        }
+    }
+
+    fun openToolbox(tab: ToolboxTab = ToolboxTab.ACTIONS) {
+        _toolboxInitialTab.value = tab
+        _toolboxOpen.value = true
+    }
+
+    fun closeToolbox() {
+        _toolboxOpen.value = false
+    }
+
+    fun openInternalDestination(destination: InternalDestination) {
+        _toolboxOpen.value = false
+        when (destination) {
+            InternalDestination.LIVE_CAMERA -> openLiveCamera()
+            InternalDestination.PRANK_PANEL -> openPrankPanel()
+            InternalDestination.PHONE_AGENT -> openPhoneAgent()
+            InternalDestination.TOOLBOX_ACTIONS -> openToolbox(ToolboxTab.ACTIONS)
+            InternalDestination.TOOLBOX_SENSORS -> openToolbox(ToolboxTab.SENSORS)
+            InternalDestination.TOOLBOX_TIMERS -> openToolbox(ToolboxTab.TIMERS)
+            InternalDestination.TOOLBOX_UTILS -> openToolbox(ToolboxTab.UTILS)
+        }
+    }
+
+    fun openAnythingDirect(rawQuery: String): Result<String> {
+        val clean = rawQuery.trim()
+        if (clean.isBlank()) {
+            return Result.failure(IllegalArgumentException("Scrie numele unei aplicații, joc, setare sau site."))
+        }
+        val target = UniversalOpener.resolve(appContext, clean)
+        return UniversalOpener.execute(appContext, target, ::openInternalDestination).also { result ->
+            result.onSuccess { msg -> _statusBanner.value = msg }
+                .onFailure { err -> _statusBanner.value = err.localizedMessage ?: "Nu am putut deschide „$clean”." }
+        }
+    }
 
     fun openPrankPanel() {
         ttsManager.stop()
@@ -709,6 +860,144 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
+            // 1c. Centru de Comandă / Unelte, Agent Autonom, Rutine & Distracție Offline
+            when {
+                norm in listOf("agent", "agent ai", "agent autonom", "deschide agent", "deschide agentul", "fa orice", "rutine", "deschide rutine") -> {
+                    _activeAiEngine.value = "Local"
+                    openPhoneAgent()
+                    finishAssistantReply("Am deschis Agentul Autonom AI și panoul de rutine multi-pas.", isVoice)
+                    return@launch
+                }
+                norm == "opreste agentul" || norm == "stop agent" -> {
+                    _activeAiEngine.value = "Local"
+                    stopPhoneAgent()
+                    finishAssistantReply("Am oprit Agentul Autonom AI.", isVoice)
+                    return@launch
+                }
+                norm.startsWith("agent ") || norm.startsWith("agent: ") || norm.startsWith("fa pe telefon ") || norm.startsWith("ocupa-te tu sa ") -> {
+                    val goal = text.replaceFirst(
+                        Regex("^(agent\\s*:?\\s*|f[ăa]\\s+pe\\s+telefon\\s+|ocup[ăa]-te\\s+tu\\s+s[ăa]\\s+)", RegexOption.IGNORE_CASE),
+                        ""
+                    ).trim()
+                    if (goal.isNotBlank()) {
+                        _activeAiEngine.value = "Local"
+                        if (AccessibilityBridge.getService() == null) {
+                            _pendingAction.value = buildAccessibilityPending("Agent Autonom AI")
+                            finishAssistantReply(accessibilityNoticeMessage("Agent Autonom AI"), isVoice)
+                        } else {
+                            _pendingAction.value = PendingAction.StartPhoneAgent(goal)
+                            finishAssistantReply("Am pregătit Agentul Autonom pentru: „$goal”. Confirmă mai jos.", isVoice)
+                        }
+                        return@launch
+                    }
+                }
+                norm.startsWith("ruleaza rutina ") || norm.startsWith("rutina ") -> {
+                    val rQuery = norm.removePrefix("ruleaza rutina ").removePrefix("rutina ").trim()
+                    val allRoutines = RoutineCatalog.decode(settings.value.customRoutinesJson) + RoutineCatalog.starterRoutines
+                    val match = allRoutines.firstOrNull { RomanianTextUtils.normalizeForSearch(it.name).contains(rQuery) }
+                    if (match != null) {
+                        _activeAiEngine.value = "Local"
+                        runRoutine(match)
+                        finishAssistantReply("Am pornit rutina „${match.name}”.", isVoice)
+                        return@launch
+                    }
+                }
+                norm in listOf("unelte", "deschide unelte", "centru de comanda", "panou unelte", "toolbox") -> {
+                    _activeAiEngine.value = "Local"
+                    openToolbox(ToolboxTab.ACTIONS)
+                    finishAssistantReply("Am deschis Centrul de Comandă JARVIS.", isVoice)
+                    return@launch
+                }
+                "busola" in norm || "nivela" in norm || "boloboc" in norm || "luxmetru" in norm || "senzori" == norm -> {
+                    _activeAiEngine.value = "Local"
+                    openToolbox(ToolboxTab.SENSORS)
+                    finishAssistantReply("Am deschis panoul de senzori live (Busolă, Nivelă, Luminometru).", isVoice)
+                    return@launch
+                }
+                "cronometru" in norm || "pomodoro" in norm || "mod focus" in norm -> {
+                    _activeAiEngine.value = "Local"
+                    openToolbox(ToolboxTab.TIMERS)
+                    finishAssistantReply("Am deschis Temporizatorul Focus și Cronometrul live.", isVoice)
+                    return@launch
+                }
+                "buna dimineata" in norm || "raport dimineata" in norm || "briefing" in norm -> {
+                    _activeAiEngine.value = "Local"
+                    val holiday = SeasonalHolidayManager.resolve(settings.value.holidayMode).greetingRo
+                    finishAssistantReply(ToolboxHelpers.buildMorningBriefing(appContext, settings.value.userName, holiday), isVoice)
+                    return@launch
+                }
+                "raport complet" in norm || "diagnostic telefon" in norm || "uptime" in norm || "cat a mers telefonul" in norm -> {
+                    _activeAiEngine.value = "Local"
+                    finishAssistantReply(ToolboxHelpers.buildExtendedDeviceReport(appContext), isVoice)
+                    return@launch
+                }
+                norm.startsWith("cod morse ") || norm.startsWith("morse ") -> {
+                    val payload = text.substringAfter("morse ", "").trim()
+                    _activeAiEngine.value = "Local"
+                    finishAssistantReply("Cod Morse: ${ToolboxHelpers.toMorse(payload)}", isVoice)
+                    return@launch
+                }
+                norm.startsWith("base64 ") -> {
+                    val payload = text.substringAfter(" ", "").trim()
+                    _activeAiEngine.value = "Local"
+                    finishAssistantReply("Base64: ${ToolboxHelpers.encodeBase64(payload)}", isVoice)
+                    return@launch
+                }
+                norm.startsWith("inverseaza ") -> {
+                    val payload = text.substringAfter(" ", "").trim()
+                    _activeAiEngine.value = "Local"
+                    finishAssistantReply("Text inversat: ${payload.reversed()}", isVoice)
+                    return@launch
+                }
+                norm.startsWith("alege dintre ") || norm.startsWith("alege intre ") -> {
+                    val payload = text.substringAfter("dintre ").substringAfter("intre ").trim()
+                    _activeAiEngine.value = "Local"
+                    finishAssistantReply(ToolboxHelpers.pickRandomOption(payload), isVoice)
+                    return@launch
+                }
+                "bacsis" in norm || "reducere" in norm -> {
+                    val nums = Regex("\\d+(?:[.,]\\d+)?").findAll(norm).mapNotNull {
+                        it.value.replace(',', '.').toDoubleOrNull()
+                    }.toList()
+                    if (nums.size >= 2) {
+                        _activeAiEngine.value = "Local"
+                        val reply = if ("bacsis" in norm) {
+                            ToolboxHelpers.calculateTip(nums[0], nums[1], nums.getOrNull(2)?.toInt() ?: 1)
+                        } else {
+                            ToolboxHelpers.calculateDiscount(nums[0], nums[1])
+                        }
+                        finishAssistantReply(reply, isVoice)
+                        return@launch
+                    }
+                }
+                "citeste clipboard" in norm || norm == "clipboard" -> {
+                    _activeAiEngine.value = "Local"
+                    val clip = ToolboxHelpers.readClipboardText(appContext)
+                    finishAssistantReply(clip ?: "Clipboard-ul este gol.", isVoice)
+                    return@launch
+                }
+                "sfera magica" in norm || "magic 8" in norm || "8 ball" in norm -> {
+                    _activeAiEngine.value = "Local"
+                    finishAssistantReply(ToolboxHelpers.magic8Ball(), isVoice)
+                    return@launch
+                }
+                "spune o gluma" in norm || "un banc" in norm || norm == "gluma" -> {
+                    _activeAiEngine.value = "Local"
+                    finishAssistantReply(ToolboxHelpers.randomJoke(), isVoice)
+                    return@launch
+                }
+                "fapt interesant" in norm || "stiai ca" in norm -> {
+                    _activeAiEngine.value = "Local"
+                    finishAssistantReply(ToolboxHelpers.randomFact(), isVoice)
+                    return@launch
+                }
+                "citat motivational" in norm || norm == "citat" || "un citat" in norm -> {
+                    _activeAiEngine.value = "Local"
+                    finishAssistantReply(ToolboxHelpers.randomQuote(), isVoice)
+                    return@launch
+                }
+            }
+
             // 2. Verificăm calcul matematic sigur local (funcționează și offline!)
             val mathResult = RomanianTextUtils.tryEvaluateMath(text)
             if (mathResult != null) {
@@ -896,21 +1185,36 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     resolveContactForAction(cmd.target, ContactActionPurpose.SEARCH_ONLY, "")
                 }
             }
-            "OPEN_APP" -> {
-                val app = withContext(Dispatchers.IO) {
-                    PhoneActions.findInstalledApp(appContext, cmd.target)
+            "OPEN_APP", "OPEN_SETTINGS" -> {
+                val target = withContext(Dispatchers.IO) {
+                    UniversalOpener.resolve(appContext, cmd.target)
                 }
-                if (app != null) {
-                    _pendingAction.value = PendingAction.OpenApp(app)
-                    "Am găsit aplicația ${app.label}. Te rog confirmă mai jos pentru a o deschide."
-                } else {
-                    "Nu am găsit aplicația „${cmd.target}” instalată pe telefon."
+                when (target) {
+                    is UniversalOpenTarget.InstalledApp -> {
+                        _pendingAction.value = PendingAction.OpenApp(target.app)
+                        "Am găsit aplicația ${target.app.label}. Te rog confirmă mai jos pentru a o deschide."
+                    }
+                    is UniversalOpenTarget.SystemSetting -> {
+                        _pendingAction.value = PendingAction.OpenSetting(target.action, target.labelRo)
+                        "Am pregătit deschiderea secțiunii ${target.labelRo}. Confirmă mai jos."
+                    }
+                    is UniversalOpenTarget.SystemIntent -> {
+                        UniversalOpener.execute(appContext, target, ::openInternalDestination)
+                            .getOrElse { err -> "Nu am putut deschide ${target.labelRo}: ${err.localizedMessage ?: "eroare sistem"}" }
+                    }
+                    is UniversalOpenTarget.Website -> {
+                        _pendingAction.value = PendingAction.OpenWebsite(target.url)
+                        "Am pregătit deschiderea ${target.labelRo} în browser. Confirmă mai jos."
+                    }
+                    is UniversalOpenTarget.InternalScreen -> {
+                        openInternalDestination(target.screen)
+                        "Am deschis ${target.labelRo}."
+                    }
+                    is UniversalOpenTarget.NotFoundOfferSearch -> {
+                        _pendingAction.value = PendingAction.OpenWebsite(target.googleUrl)
+                        "Nu am găsit aplicația „${target.rawQuery}” instalată — am pregătit căutarea pe Google (sau o poți căuta în Play Store din Unelte → Deschide ORICE)."
+                    }
                 }
-            }
-            "OPEN_SETTINGS" -> {
-                val (action, label) = PhoneActions.resolveSettingAction(cmd.target)
-                _pendingAction.value = PendingAction.OpenSetting(action, label)
-                "Am pregătit deschiderea secțiunii $label. Confirmă mai jos."
             }
             "OPEN_WEBSITE" -> {
                 val url = if (cmd.target.startsWith("http")) cmd.target else "https://${cmd.target}"
@@ -1385,6 +1689,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     res.fold(
                         onSuccess = { it },
                         onFailure = { it.localizedMessage ?: "Nu am putut porni Pilotul de Jocuri AI." }
+                    )
+                }
+                is PendingAction.StartPhoneAgent -> {
+                    startPhoneAgentDirect(action.goal).fold(
+                        onSuccess = { it },
+                        onFailure = { it.localizedMessage ?: "Nu am putut porni Agentul Autonom AI." }
                     )
                 }
                 else -> "Acțiune procesată."

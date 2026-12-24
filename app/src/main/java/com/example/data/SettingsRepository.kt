@@ -41,7 +41,8 @@ data class JarvisSettings(
     val fallbackModel: String = "",
     val fallbackApiKey: String = "",
     val customPrankLinesJson: String = "",
-    val prankVoicePresetId: String = "normal"
+    val prankVoicePresetId: String = "normal",
+    val customRoutinesJson: String = ""
 )
 
 class SettingsRepository(private val context: Context) {
@@ -69,6 +70,7 @@ class SettingsRepository(private val context: Context) {
         val FALLBACK_API_KEY = stringPreferencesKey("fallback_api_key")
         val CUSTOM_PRANK_LINES_JSON = stringPreferencesKey("custom_prank_lines_json")
         val PRANK_VOICE_PRESET_ID = stringPreferencesKey("prank_voice_preset_id")
+        val CUSTOM_ROUTINES_JSON = stringPreferencesKey("custom_routines_json")
     }
 
     val settingsFlow: Flow<JarvisSettings> = context.settingsDataStore.data.map { prefs ->
@@ -95,7 +97,8 @@ class SettingsRepository(private val context: Context) {
             fallbackModel = prefs[Keys.FALLBACK_MODEL] ?: "",
             fallbackApiKey = prefs[Keys.FALLBACK_API_KEY] ?: "",
             customPrankLinesJson = prefs[Keys.CUSTOM_PRANK_LINES_JSON] ?: "",
-            prankVoicePresetId = prefs[Keys.PRANK_VOICE_PRESET_ID] ?: "normal"
+            prankVoicePresetId = prefs[Keys.PRANK_VOICE_PRESET_ID] ?: "normal",
+            customRoutinesJson = prefs[Keys.CUSTOM_ROUTINES_JSON] ?: ""
         )
     }
 
@@ -190,5 +193,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setPrankVoicePresetId(presetId: String) {
         context.settingsDataStore.edit { it[Keys.PRANK_VOICE_PRESET_ID] = presetId }
+    }
+
+    suspend fun setCustomRoutinesJson(json: String) {
+        context.settingsDataStore.edit { it[Keys.CUSTOM_ROUTINES_JSON] = json }
     }
 }

@@ -263,6 +263,14 @@ sealed class PendingAction(val id: String = UUID.randomUUID().toString()) {
                 "JARVIS va prelua controlul ecranului după 3 secunde, va analiza jocul cu AI și va apăsa/glisa automat. Treci pe joc imediat după confirmare. Poți opri oricând din bara STOP de sus."
             }
     }
+
+    data class StartPhoneAgent(
+        val goal: String
+    ) : PendingAction() {
+        override val title: String = "Agent Autonom AI"
+        override val description: String =
+            "JARVIS va vedea ecranul și va executa pași automați (deschidere aplicații, apăsări, scriere, glisare) pentru obiectivul: „$goal”. Parolele și aplicațiile bancare sunt blocate. Poți opri oricând din butonul STOP de sus."
+    }
 }
 
 private fun formatDurationRo(seconds: Int): String {
@@ -614,16 +622,16 @@ object CommandParser {
         }
 
         // 11. Deschide website
-        Regex("^(?:deschide|porneste|intra\\s+pe)\\s+(?:site-ul\\s+)?((?:https?://)?[a-z0-9\\-]+\\.[a-z]{2,}(?:/\\S*)?)$")
+        Regex("^(?:deschide(?:-mi)?|porneste(?:-mi)?|intra\\s+pe|acceseaza)\\s+(?:site-ul\\s+)?((?:https?://)?[a-z0-9\\-]+\\.[a-z]{2,}(?:/\\S*)?)$")
             .find(norm)?.let {
                 return ParsedCommand("OPEN_WEBSITE", it.groupValues[1])
             }
 
-        // 12. Deschide / pornește / lansează / intră în / dă drumul la [aplicație]
-        Regex("^(?:deschide(?:-mi)?|porneste(?:-mi)?|lanseaza|intra\\s+pe|intra\\s+in|da\\s+drumul\\s+la)\\s+(?:aplicatia\\s+)?(.+)$")
+        // 12. Deschide / pornește / lansează / intră în / mergi la / accesează / dă drumul la [orice]
+        Regex("^(?:deschide(?:-mi)?|porneste(?:-mi)?|lanseaza|intra\\s+pe|intra\\s+in|mergi\\s+la|acceseaza|da\\s+drumul\\s+la)\\s+(?:aplicatia\\s+|jocul\\s+|sectiunea\\s+)?(.+)$")
             .find(norm)?.let { m ->
                 val targetNorm = m.groupValues[1].trim()
-                if (targetNorm.isNotBlank() && !targetNorm.contains(".")) {
+                if (targetNorm.isNotBlank()) {
                     val target = safeSuffixAfter(text, m.range.last, targetNorm)
                     return ParsedCommand("OPEN_APP", target)
                 }

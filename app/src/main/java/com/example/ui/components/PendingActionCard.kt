@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.ScreenSearchDesktop
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.StickyNote2
@@ -98,6 +99,7 @@ fun PendingActionCard(
         is PendingAction.ComposeEmail -> Icons.Rounded.Email
         is PendingAction.ShareText -> Icons.Rounded.Share
         is PendingAction.StartGamePilot -> Icons.Rounded.SportsEsports
+        is PendingAction.StartPhoneAgent -> Icons.Rounded.SmartToy
     }
 
     GlassCard(
